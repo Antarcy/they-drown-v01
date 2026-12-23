@@ -8,8 +8,8 @@ import WebSocket from 'ws';
 import { MAP, ISLANDS, inTriangle, distToHome } from '../shared/world.js';
 
 const URL = 'ws://localhost:8901/ws';
-const NAME = 'Finn';
-const FACTION = 0;
+const NAME = process.env.BOT_NAME || 'Finn';
+const FACTION = [0, 1, 2].includes(+process.env.BOT_FACTION) ? +process.env.BOT_FACTION : 0;
 const HOME = ISLANDS[FACTION];          // Crown home island (world coords)
 
 const WP_MIN = 700, WP_MAX = 2500;      // patrol waypoint band from home (m)
