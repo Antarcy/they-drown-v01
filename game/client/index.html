@@ -36,8 +36,17 @@
   .dmg{position:fixed;z-index:7;color:#ffd76a;font-weight:700;font-size:15px;pointer-events:none;text-shadow:0 1px 2px #000;animation:dmgf .8s forwards}
   @keyframes dmgf{0%{opacity:1;translate:0 0}100%{opacity:0;translate:0 -34px}}
   #flash{position:fixed;inset:0;z-index:9;pointer-events:none;background:radial-gradient(ellipse at center, transparent 55%, #ff000066 100%);opacity:0;transition:opacity .12s}
-  #admin{position:fixed;bottom:14px;right:16px;z-index:6;font-size:12px}
+  #admin{position:fixed;bottom:14px;right:60px;z-index:6;font-size:12px}
   #admin a{color:#9ecbff;text-decoration:none;border:1px solid #ffffff2a;border-radius:8px;padding:5px 10px;background:#00000077}
+  /* settings + cannon HUD */
+  #gearBtn{position:fixed;bottom:14px;right:16px;z-index:7;width:34px;height:34px;border-radius:50%;border:1px solid #ffffff2a;background:#00000077;color:#e8eef5;font-size:17px;cursor:pointer;line-height:1}
+  #gearBtn:hover{background:#000000bb}
+  #setPanel{position:fixed;bottom:56px;right:16px;z-index:7;display:none;background:#0b1c2cee;border:1px solid #ffffff33;border-radius:10px;padding:12px 14px;min-width:240px;font-size:13px}
+  .srow{display:flex;align-items:center;gap:8px;margin:8px 0}
+  .srow label{flex:0 0 88px;opacity:.85}
+  .srow input[type=range]{flex:1;accent-color:#c9a227}
+  .srow span{width:40px;text-align:right;opacity:.8}
+  #cannonHud{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);z-index:5;background:#00000077;border:1px solid #ffffff2a;border-radius:14px;padding:5px 14px;font-size:12px;pointer-events:none;white-space:nowrap}
   /* faction select */
   #ov{position:fixed;inset:0;z-index:20;background:radial-gradient(1200px 700px at 50% 30%,#0d2b46,#06121e 75%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px}
   #ov h1{margin:0;font-size:34px;letter-spacing:6px;color:#e8ecf2;text-shadow:0 2px 12px #000}
@@ -87,6 +96,13 @@
 <div id="insp"></div>
 <div id="flash"></div>
 <div class="hud" id="toasts"></div>
+<div id="cannonHud"></div>
+<button id="gearBtn" title="Settings">⚙</button>
+<div id="setPanel">
+  <div class="srow"><label>Sea glare</label><input id="glareIn" type="range" min="0" max="1" step="0.05"><span id="glareVal">45%</span></div>
+  <div class="srow"><label>Camera shake</label><input id="shakeIn" type="checkbox"></div>
+  <div class="srow"><label>Volume</label><input id="volIn" type="range" min="0" max="1" step="0.05"><span id="volVal">90%</span></div>
+</div>
 <div id="admin"><a href="/admin/" target="_blank">⚙ admin / support</a></div>
 
 <script type="module" src="/client/js/main.js"></script>

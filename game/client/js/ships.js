@@ -20,15 +20,25 @@ export function preloadSloop() {
     if (!hull && !parts) return null;
     const inner = new THREE.Group();
     if (hull) inner.add(hull);
-    if (parts) inner.add(parts);
+    if (parts) {
+      // The parts GLB (furl/sail/yard) is modeled around y=0 with the sail
+      // hanging DOWN to y=-5.2. Hoist it to yard height on the mast (masthead
+      // is ~11.3) so the sail flies above the deck instead of sitting in the
+      // water where the combined-bbox lift used to park it.
+      parts.position.y = 8.0;
+      inner.add(parts);
+    }
     const box = new THREE.Box3().setFromObject(inner);
     const size = box.getSize(new THREE.Vector3());
     inner.scale.setScalar(14 / Math.max(size.x, size.z)); // ship reads ~14 m long
     const b2 = new THREE.Box3().setFromObject(inner);
     const c = b2.getCenter(new THREE.Vector3());
-    inner.position.set(-c.x, -b2.min.y + 0.4, -c.z);
+    // Seat the hull with a real draft: keel ~0.35 m under the waterline.
+    inner.position.set(-c.x, -0.35 - b2.min.y, -c.z);
     const wrap = new THREE.Group(); wrap.add(inner);
-    wrap.rotation.y = -Math.PI / 2; // model bow is +X, game forward is +Z
+    // Vertex analysis: the hull bow is at -Z (tapers to a point with the
+    // bowsprit; mast at z=-1). Rotate 180° so the bow faces game forward +Z.
+    wrap.rotation.y = Math.PI;
     sloopTpl = wrap;
     return wrap;
   });
@@ -102,15 +112,76 @@ function makeTag(n) {
   spr.scale.set(11, 2.75, 1); spr.position.y = 17;
   return spr;
 }
-export function attachWake(g) {
-  if (g.userData.wakeMat) return g;
-  const mat = new THREE.MeshBasicMaterial({ color: 0xeaf4ff, transparent: true, opacity: 0, depthWrite: false });
-  const geo = new THREE.PlaneGeometry(1.1, 10); geo.rotateX(-Math.PI / 2);
-  const w1 = new THREE.Mesh(geo, mat); w1.position.set(1.9, 0.3, -10); w1.rotation.y = 0.3;
-  const w2 = w1.clone(); w2.position.x = -1.9; w2.rotation.y = -0.3;
-  g.add(w1, w2);
-  g.userData.wakeMat = mat;
-  return g;
+// World-space wake ribbon (ported technique from tides-of-fortune wakes.js,
+// simplified: no render target). Points are laid at the ship every ~1.6 m of
+// travel; the ribbon widens at the Kelvin half-angle (tan 19.47° ≈ 0.354) so
+// the V bends when the ship turns. 4 verts per cross-section: two bright
+// Kelvin arms + a faint centre trail. Foam stays where it was made (points
+// are world-space and age out), width/alpha scale with the speed at lay time.
+const WAKE_MAX = 70;
+const WAKE_LIFE = 26000; // ms
+export function createWake(scene, waveFn) {
+  const pos = new Float32Array(WAKE_MAX * 4 * 3);
+  const alp = new Float32Array(WAKE_MAX * 4);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('a', new THREE.BufferAttribute(alp, 1).setUsage(THREE.DynamicDrawUsage));
+  const idx = [];
+  for (let i = 0; i < WAKE_MAX - 1; i++) {
+    for (let j = 0; j < 3; j++) {
+      const a = i * 4 + j, b = a + 1, c = a + 4, d = a + 5;
+      idx.push(a, b, c, b, d, c);
+    }
+  }
+  geo.setIndex(idx);
+  const mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    vertexShader: 'attribute float a; varying float va; void main(){ va = a; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: 'varying float va; void main(){ gl_FragColor = vec4(0.93, 0.97, 1.0, va); }',
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+  const pts = []; // {x, z, h, sp, t}
+  let lx = null, lz = null;
+  return {
+    mesh,
+    reset(x, z) { pts.length = 0; lx = x; lz = z; },
+    push(x, z, h, sp, now) {
+      if (lx !== null && Math.hypot(x - lx, z - lz) > 40) { pts.length = 0; lx = null; } // teleport guard
+      if (lx === null || Math.hypot(x - lx, z - lz) > 1.6) {
+        pts.unshift({ x, z, h, sp, t: now });
+        if (pts.length > WAKE_MAX) pts.pop();
+        lx = x; lz = z;
+      }
+    },
+    update(now, wave) {
+      while (pts.length && now - pts[pts.length - 1].t > WAKE_LIFE) pts.pop();
+      const m = pts.length;
+      for (let i = 0; i < m; i++) {
+        const p = pts[i];
+        const age = (now - p.t) / 1000;
+        const d = i * 1.6; // metres behind the newest point
+        const spF = 0.45 + 0.55 * Math.min(1.2, Math.abs(p.sp) / 8);
+        const hw = Math.min(9, 1.3 + d * 0.354) * spF; // Kelvin widening
+        const px = Math.cos(p.h), pz = -Math.sin(p.h); // perpendicular to heading
+        const fade = Math.exp(-age / 9) * Math.max(0, 1 - d / 95) * Math.min(1, Math.abs(p.sp) / 4.5);
+        const y = (wave ? wave(p.x, p.z) : 0) + 0.25;
+        const armA = fade * 0.62, midA = fade * 0.22;
+        const o = i * 12;
+        pos[o] = p.x + px * hw; pos[o + 1] = y; pos[o + 2] = p.z + pz * hw;
+        pos[o + 3] = p.x + px * hw * 0.5; pos[o + 4] = y; pos[o + 5] = p.z + pz * hw * 0.5;
+        pos[o + 6] = p.x - px * hw * 0.5; pos[o + 7] = y; pos[o + 8] = p.z - pz * hw * 0.5;
+        pos[o + 9] = p.x - px * hw; pos[o + 10] = y; pos[o + 11] = p.z - pz * hw;
+        const q = i * 4;
+        alp[q] = armA; alp[q + 1] = midA; alp[q + 2] = midA; alp[q + 3] = armA;
+      }
+      for (let i = m; i < WAKE_MAX; i++) { alp[i * 4] = alp[i * 4 + 1] = alp[i * 4 + 2] = alp[i * 4 + 3] = 0; }
+      geo.attributes.position.needsUpdate = true;
+      geo.attributes.a.needsUpdate = true;
+      geo.setDrawRange(0, Math.max(0, (m - 1) * 18));
+    },
+  };
 }
 
 export class ShipNet {
@@ -118,9 +189,9 @@ export class ShipNet {
   snap(id, x, z, h, f, lv, ty, n, sp) {
     let s = this.map.get(id);
     if (!s) {
-      const g = attachWake(buildSloop(f));
+      const g = buildSloop(f);
       this.scene.add(g);
-      s = { g, buf: [], last: null };
+      s = { g, buf: [], last: null, wake: createWake(this.scene) };
       if (n) { s.tag = makeTag(n); g.add(s.tag); }
       this.map.set(id, s);
     }
@@ -128,7 +199,14 @@ export class ShipNet {
     if (s.buf.length > 12) s.buf.shift();
     s.lv = lv; s.ty = ty;
   }
-  remove(id) { const s = this.map.get(id); if (s) { this.scene.remove(s.g); this.map.delete(id); } }
+  remove(id) {
+    const s = this.map.get(id);
+    if (!s) return;
+    this.scene.remove(s.g); // ship geoms/mats are shared with the GLB template — don't dispose those
+    if (s.wake) { this.scene.remove(s.wake.mesh); s.wake.mesh.geometry.dispose(); s.wake.mesh.material.dispose(); } // per-ship wake ribbon (Deep QC SH2)
+    if (s.tag) { s.tag.material.map.dispose(); s.tag.material.dispose(); } // per-ship name-tag canvas texture
+    this.map.delete(id);
+  }
   update(now, waveFn, camPos) {
     const delay = 150;
     for (const [id, s] of this.map) {
@@ -147,8 +225,10 @@ export class ShipNet {
       s.g.position.set(x, waveFn ? waveFn(x, z) * 0.5 : 0, z);
       s.g.rotation.y = h;
       s.g.rotation.x = 0.04;
-      const wm = s.g.userData.wakeMat;
-      if (wm) wm.opacity = Math.min(0.4, Math.max(0, (Math.abs(a.sp || 0) - 2) / 22));
+      if (s.wake) {
+        s.wake.push(x, z, h, a.sp || 0, now);
+        s.wake.update(now, waveFn ? (wx, wz) => waveFn(wx, wz) * 0.5 : null);
+      }
       if (s.tag && camPos) s.tag.material.opacity = Math.max(0, Math.min(1, 1.3 - s.g.position.distanceTo(camPos) / 700));
     }
   }
@@ -164,6 +244,8 @@ export class Shots {
     this.splashMat = new THREE.MeshBasicMaterial({ color: 0xeaf4ff, transparent: true, opacity: 0.8 });
     this.flashGeo = new THREE.SphereGeometry(0.9, 6, 6);
     this.flashMat = new THREE.MeshBasicMaterial({ color: 0xffcf6a, transparent: true, opacity: 0.95 });
+    this.puffGeo = new THREE.SphereGeometry(0.55, 6, 6);
+    this.puffMat = new THREE.MeshBasicMaterial({ color: 0x9aa4ad, transparent: true, opacity: 0.35 });
     this.list = [];
   }
   flash(x, z) {
@@ -171,6 +253,22 @@ export class Shots {
     m.position.set(x, 2.4, z);
     this.scene.add(m);
     this.list.push({ m, born: performance.now(), flash: true });
+  }
+  // powder-smoke puff: rises and fades (per-gun feedback, tides-of-fortune style)
+  puff(x, z) {
+    const m = new THREE.Mesh(this.puffGeo, this.puffMat.clone());
+    m.position.set(x, 2.6, z);
+    this.scene.add(m);
+    this.list.push({ m, born: performance.now(), puff: true });
+  }
+  // broadside volley: guns ripple bow→stern with a short stagger
+  volley(x, z, h) {
+    const fx = Math.sin(h), fz = Math.cos(h);
+    for (let i = 0; i < 3; i++) {
+      const off = 4 - i * 4; // +4, 0, -4 along the hull
+      const px = x + fx * off, pz = z + fz * off;
+      setTimeout(() => { this.flash(px, pz); this.puff(px, pz); }, i * 90);
+    }
   }
   fire(x, z, dx, dz) {
     const m = new THREE.Mesh(this.geo, this.mat);
@@ -186,21 +284,31 @@ export class Shots {
   }
   update() {
     const now = performance.now();
+    // frame-rate independent motion (Deep QC SH5): the hardcoded 0.016 below made
+    // cannonballs fly ~2.4x faster on a 144Hz display.
+    const dt = this._last ? Math.min(0.05, (now - this._last) / 1000) : 0.016;
+    this._last = now;
     for (let i = this.list.length - 1; i >= 0; i--) {
       const s = this.list[i];
       if (s.flash) {
         const a = (now - s.born) / 140;
         s.m.scale.setScalar(1 + a * 2);
         s.m.material.opacity = 0.95 * (1 - a);
-        if (a >= 1) { this.scene.remove(s.m); this.list.splice(i, 1); }
+        if (a >= 1) { this.scene.remove(s.m); s.m.material.dispose(); this.list.splice(i, 1); } // dispose the cloned mat (Deep QC SH6)
+      } else if (s.puff) {
+        const a = (now - s.born) / 900;
+        s.m.scale.setScalar(1 + a * 3.2);
+        s.m.position.y += 0.02;
+        s.m.material.opacity = 0.35 * (1 - a);
+        if (a >= 1) { this.scene.remove(s.m); s.m.material.dispose(); this.list.splice(i, 1); } // dispose the cloned mat (Deep QC SH6)
       } else if (s.splash) {
         const a = (now - s.born) / 700;
         s.m.scale.setScalar(1 + a * 4);
         s.m.material.opacity = 0.8 * (1 - a);
-        if (a >= 1) { this.scene.remove(s.m); this.list.splice(i, 1); }
+        if (a >= 1) { this.scene.remove(s.m); s.m.material.dispose(); this.list.splice(i, 1); } // dispose the cloned mat (Deep QC SH6)
       } else {
-        s.m.position.x += s.dx * 120 * 0.016;
-        s.m.position.z += s.dz * 120 * 0.016;
+        s.m.position.x += s.dx * 120 * dt;
+        s.m.position.z += s.dz * 120 * dt;
         if (now - s.born > 600) { this.splash(s.m.position.x, s.m.position.z); this.scene.remove(s.m); this.list.splice(i, 1); }
       }
     }

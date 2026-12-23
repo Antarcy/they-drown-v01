@@ -72,3 +72,37 @@ export function chunkKey(x, z) {
 
 // XP curve: level n needs n*100 xp total per level
 export function xpForLevel(lv) { return lv * lv * 100; }
+
+// Broadside cannons: fire only from the sides, in a cone around the beam
+// normal. cone = half-angle (deg) from the side normal; range in meters.
+export const CANNONS = [
+  { id: 'falconet',  name: 'Falconet',  cone: 10, range: 300, dmg: 5,  reload: 1800 },
+  { id: 'long',      name: 'Long Gun',  cone: 18, range: 240, dmg: 8,  reload: 2500 },
+  { id: 'carronade', name: 'Carronade', cone: 32, range: 160, dmg: 14, reload: 4000 },
+];
+
+// Points of sail — polar table ported from tides-of-fortune (angle off the
+// wind mapped to cosT = dot(heading, windToward); -1 = dead upwind, +1 = dead
+// downwind). Head-to-wind keeps an arcade floor of 0.35; peak is the broad
+// reach; dead downwind settles at 0.8 (the downwind PUSH channel in the sim
+// adds the extra carry, so running is still the fastest travel).
+export const SAIL_POLAR = [
+  [-1.00, 0.35], [-0.87, 0.42], [-0.79, 0.55], [-0.71, 0.68], [-0.57, 0.78],
+  [-0.34, 0.88], [0.00, 0.95], [0.34, 1.00], [0.57, 1.00], [0.77, 0.97],
+  [0.91, 0.90], [0.98, 0.82], [1.00, 0.80],
+];
+// Smoothstep-interpolated sail efficiency for a given cosT.
+export function effFromCos(cosT) {
+  const T = SAIL_POLAR;
+  if (cosT <= T[0][0]) return T[0][1];
+  if (cosT >= T[T.length - 1][0]) return T[T.length - 1][1];
+  for (let i = 1; i < T.length; i++) {
+    if (cosT <= T[i][0]) {
+      const [c0, e0] = T[i - 1], [c1, e1] = T[i];
+      const t = (cosT - c0) / (c1 - c0);
+      const s = t * t * (3 - 2 * t); // smoothstep — no kinks between points
+      return e0 + (e1 - e0) * s;
+    }
+  }
+  return T[T.length - 1][1];
+}

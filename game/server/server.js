@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { MAP, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, distToHome, xpForLevel, rocks } from '../shared/world.js';
+import { MAP, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, distToHome, xpForLevel, rocks, CANNONS, effFromCos } from '../shared/world.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const GAME = path.join(ROOT, '..');
@@ -80,17 +80,8 @@ const windVec = () => ({ x: Math.sin(weather.wd), z: Math.cos(weather.wd) });
 const ROCKS = rocks();
 
 // ---------- boat physics helpers (Deep QC sign-off) ----------
-// points of sail: cosT = dot(heading, wind); 1 = dead downwind, -1 = dead upwind
-const EFF_TABLE = [[-1.0, 0.45], [-0.87, 0.55], [-0.5, 0.8], [0, 1.0], [0.5, 0.92], [0.87, 0.75], [1.0, 0.65]];
-function effFromCos(cosT) {
-  for (let i = 1; i < EFF_TABLE.length; i++) {
-    if (cosT <= EFF_TABLE[i][0]) {
-      const [c0, e0] = EFF_TABLE[i - 1], [c1, e1] = EFF_TABLE[i];
-      return e0 + ((e1 - e0) * (cosT - c0)) / (c1 - c0);
-    }
-  }
-  return 0.65;
-}
+// points of sail now come from shared/world.js (effFromCos, polar table
+// ported from tides-of-fortune) so server and client can never diverge.
 function smooth01(x) { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); }
 
 // ---------- players / entities ----------
@@ -186,7 +177,7 @@ wss.on('connection', (ws) => {
   const p = {
     id: nextId++, ws, name: null, faction: 0,
     x: 0, z: 0, h: 0, sp: 0, vx: 0, vz: 0, hp: 100, lv: 1, xp: 0, loot: 0, admin: false,
-    th: 0, ru: 0, lastFire: 0, pve: [], pveNext: 0, joined: false, zoneMsgAt: 0,
+    th: 0, ru: 0, lastFire: 0, pve: [], pveNext: 0, joined: false, zoneMsgAt: 0, cannon: 1,
   };
   ws.on('message', (raw) => {
     let m; try { m = JSON.parse(raw); } catch { return; }
@@ -205,9 +196,10 @@ wss.on('connection', (ws) => {
       send(p, { t: 'init', id: p.id, name: p.name, faction: p.faction, lv: p.lv, xp: p.xp, loot: p.loot, admin: p.admin, weather: wPack() });
     } else if (!p.joined) return;
     else if (m.t === 'input') { p.th = Math.max(-1, Math.min(1, +m.th || 0)); p.ru = Math.max(-1, Math.min(1, +m.ru || 0)); }
+    else if (m.t === 'cannon') { p.cannon = [0, 1, 2].includes(m.i) ? m.i : 1; }
     else if (m.t === 'fire') {
       // B8: reject fire messages without numeric dx/dz
-      if (typeof m.dx === 'number' && typeof m.dz === 'number' && isFinite(m.dx) && isFinite(m.dz)) tryFire(p, m.dx, m.dz, m.side);
+      if (typeof m.dx === 'number' && typeof m.dz === 'number' && isFinite(m.dx) && isFinite(m.dz)) tryFire(p, m.dx, m.dz, m.side, m.cannon);
     }
   });
   ws.on('close', () => { players.delete(p.id); if (p.name) save(p); });
@@ -220,30 +212,41 @@ function wPack() {
 }
 
 // ---------- combat ----------
-function tryFire(p, dx, dz, side) {
+// Broadside rule: a cannon only fires from its side, in a cone around the
+// beam normal (starboard normal = (fz, -fx), port = negative). Shots aimed
+// outside the cone are rejected WITHOUT burning the reload. Cone half-angle,
+// range, damage and reload come from the cannon type (shared CANNONS).
+function tryFire(p, dx, dz, side, cannonIdx) {
   const now = Date.now();
-  if (now - p.lastFire < 2500) return; // sloop reload
-  p.lastFire = now;
+  // DoS guard: rate-limit fire messages BEFORE any cone/reload work (Deep QC trap 3)
+  if (now - (p.lastFireAttempt || 0) < 200) return;
+  p.lastFireAttempt = now;
+  const c = CANNONS[[0, 1, 2].includes(cannonIdx) ? cannonIdx : p.cannon] || CANNONS[1];
+  if (now - p.lastFire < c.reload) return; // reload for this cannon
   const L = Math.hypot(dx, dz) || 1; dx /= L; dz /= L;
-  // one cannon per side: starboard normal = (fz, -fx), port = negative
   const fx = Math.sin(p.h), fz = Math.cos(p.h);
+  // pick the side: explicit from client, else whichever beam the aim favors
   const sgn = side === 'p' ? -1 : side === 's' ? 1 : (dx * fz - dz * fx >= 0 ? 1 : -1);
-  const sx = fz * sgn, sz = -fx * sgn;
-  // muzzle flash event + hit test vs all enemies in range/arc
-  for (const e of players.values()) {
-    if (e.id === p.id || e.faction === p.faction) continue;
-    if (Math.hypot(e.x - p.x, e.z - p.z) > 230) continue;
-    const a = Math.acos(Math.max(-1, Math.min(1, ((e.x - p.x) * dx + (e.z - p.z) * dz) / Math.hypot(e.x - p.x, e.z - p.z))));
-    if (a < 0.15) { damage(e, 6 + p.lv * 1.2, p); }
-  }
-  for (const e of allPve()) {
-    if (e.faction === p.faction) continue;
-    if (Math.hypot(e.x - p.x, e.z - p.z) > 230) continue;
-    const d = Math.hypot(e.x - p.x, e.z - p.z) || 1;
-    const a = Math.acos(Math.max(-1, Math.min(1, ((e.x - p.x) * dx + (e.z - p.z) * dz) / d)));
-    if (a < 0.15) { e.aggro = true; damage(e, 6 + p.lv * 1.2, p); }
-  }
-  broadcastEv({ k: 'shot', x: p.x + sx * 5, z: p.z + sz * 5, dx, dz, side: sgn > 0 ? 's' : 'p', by: p.name }, p); // S12: side for client muzzle VFX
+  const nx = fz * sgn, nz = -fx * sgn; // side (beam) normal
+  // reject: aim must sit inside the cannon cone around the beam normal
+  const coneRad = c.cone * Math.PI / 180;
+  if (Math.acos(Math.max(-1, Math.min(1, dx * nx + dz * nz))) > coneRad) return;
+  p.lastFire = now;
+  const dmg = c.dmg + p.lv * 0.8;
+  // hit test: enemies inside the cone AND inside the cannon range
+  const hitTest = (e, isPve) => {
+    if (e.faction === p.faction) return;
+    const ex = e.x - p.x, ez = e.z - p.z;
+    const d = Math.hypot(ex, ez);
+    if (d > c.range || d < 0.001) return;
+    const a = Math.acos(Math.max(-1, Math.min(1, (ex * nx + ez * nz) / d)));
+    if (a > coneRad) return;
+    if (isPve) e.aggro = true;
+    damage(e, dmg, p);
+  };
+  for (const e of players.values()) { if (e.id !== p.id) hitTest(e, false); }
+  for (const e of allPve()) hitTest(e, true);
+  broadcastEv({ k: 'shot', x: p.x + nx * 5, z: p.z + nz * 5, dx, dz, side: sgn > 0 ? 's' : 'p', by: p.name, cn: c.id }, p); // S12: side for client muzzle VFX
 }
 function damage(e, dmg, from) {
   e.hp -= dmg;
@@ -273,7 +276,7 @@ function gainXp(p, n) {
   p.xp += n;
   while (p.xp >= xpForLevel(p.lv + 1) && p.lv < 30) {
     p.lv++;
-    send(p, { t: 'ev', e: { k: 'lvl', lv: p.lv, m: p.lv === MAP.BEGINNER_LV ? 'Level 10 — the beginner seas no longer bind you!' : 'Level up! Now ' + p.lv } });
+    send(p, { t: 'ev', e: { k: 'lvl', lv: p.lv, xp: p.xp, m: p.lv === MAP.BEGINNER_LV ? 'Level 10 — the beginner seas no longer bind you!' : 'Level up! Now ' + p.lv } });
   }
 }
 
@@ -347,19 +350,31 @@ setInterval(() => {
     const fx = Math.sin(p.h), fz = Math.cos(p.h);
     const cosT = fx * w.x + fz * w.z;
     const eff = effFromCos(cosT);
-    const accel = 13 * eff * p.th * (1 + (weather.ws - 9) * 0.03);
-    p.sp += accel * DT;
+    const down = Math.max(0, cosT); // 1 = dead downwind, 0 = on the beam or worse
+    if (p.th >= 0) {
+      p.sp += 13 * eff * p.th * (1 + (weather.ws - 9) * 0.03) * DT;
+    } else {
+      // S = ease sail + brake: extra drag, and only a weak astern once nearly
+      // stopped (backing sail). Negative throttle NEVER feeds forward thrust.
+      p.sp *= 1 - 2.5 * (-p.th) * DT;
+      if (Math.abs(p.sp) < 0.5) p.sp -= 2.0 * eff * (-p.th) * DT;
+    }
     p.sp *= 1 - 1.1 * DT;
-    // wind carries you: dead-downwind top-speed bonus
-    const maxSp = (16 + weather.ws * 0.25) * (1 + 0.25 * Math.max(0, cosT));
-    p.sp = Math.max(-6, Math.min(maxSp, p.sp));
+    // wind carries you: a real push from behind, squared with how downwind you
+    // are. The push channel has its own drag cap, so no extra maxSp bonus
+    // (Deep QC: keeps TEMPEST downwind total ~21 m/s, not ~38).
+    const push = 4.5 * down * down * (0.35 + weather.ws / 24);
+    p.vx += w.x * push * DT; p.vz += w.z * push * DT;
+    const maxSp = 16 + weather.ws * 0.25;
+    p.sp = Math.max(-3, Math.min(maxSp, p.sp));
     // helm: way-on gate + weather-helm damp at speed, no reverse flip (players expect D=right)
     const spN = Math.min(1, Math.abs(p.sp) / 9);
-    const gate = 0.15 + 0.85 * smooth01((Math.abs(p.sp) - 0.5) / 2.5);
+    const gate = 0.25 + 0.75 * smooth01((Math.abs(p.sp) - 0.5) / 2.5);
     const damp = 1 - 0.25 * Math.max(0, Math.min(1, (Math.abs(p.sp) - 12) / 16));
-    p.h += p.ru * DT * (0.55 + 1.1 * spN) * gate * damp;
-    // leeway: wind pushes the hull mass into a lateral velocity, only with way on
-    const lea = 2.5 * (0.3 + (0.7 * weather.ws) / 24);
+    p.h += p.ru * DT * (0.7 + 1.2 * spN) * gate * damp;
+    // leeway: wind pushes the hull mass into a lateral velocity, only with way
+    // on; eased when running off (the downwind push above takes over)
+    const lea = 2.5 * (0.3 + (0.7 * weather.ws) / 24) * (1 - 0.6 * down);
     if (Math.abs(p.sp) > 0.5) { p.vx += w.x * lea * DT; p.vz += w.z * lea * DT; }
     p.vx *= 1 - 1.6 * DT; p.vz *= 1 - 1.6 * DT;
     let nx = p.x + (fx * p.sp + p.vx) * DT, nz = p.z + (fz * p.sp + p.vz) * DT;
@@ -395,7 +410,7 @@ setInterval(() => {
         if (Math.hypot(e.x - p.x, e.z - p.z) < 800) ents.push({ i: e.id, x: r1(e.x), z: r1(e.z), h: r2(e.h), sp: r1(e.sp), f: e.faction, lv: e.lv, hp: Math.round(e.hp), ty: 1, n: e.n });
       }
     }
-    send(p, { t: 'snap', s: ents, px: r1(p.x), pz: r1(p.z), hp: Math.round(p.hp) });
+    send(p, { t: 'snap', s: ents, px: r1(p.x), pz: r1(p.z), h: r2(p.h), sp: r1(p.sp), hp: Math.round(p.hp), xp: p.xp, loot: p.loot });
   }
 }, 1000 / 15);
 

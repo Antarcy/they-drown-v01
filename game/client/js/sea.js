@@ -29,6 +29,7 @@ export function createSea(islands) {
     uFog: { value: 0.35 },
     uShadowR: { value: 450 },
     uVis: { value: 750 },
+    uGlare: { value: 0.45 }, // sun glare on water (settings slider; was a hot 1.0)
     uIsl: { value: islands.map((i) => new THREE.Vector4(i.x, i.z, i.r, 0)) },
     uL: { value: W.L }, uA: { value: W.A }, uD: { value: W.D.map((d) => d * Math.PI / 180) }, uQ: { value: W.Q },
   };
@@ -70,7 +71,7 @@ export function createSea(islands) {
       }`,
     fragmentShader: /*glsl*/`
       precision highp float;
-      uniform float uTime,uAmp,uFog,uShadowR,uVis;
+      uniform float uTime,uAmp,uFog,uShadowR,uVis,uGlare;
       uniform vec2 uPlayer; uniform vec3 uCam,uSun,uSunCol,uSkyTop,uSkyHor,uDeep,uShallow;
       uniform vec4 uIsl[3];
       varying vec3 vW; varying vec3 vN; varying float vH;
@@ -80,7 +81,7 @@ export function createSea(islands) {
       vec3 sky(vec3 d){
         float y=clamp(d.y,0.0,1.0);
         vec3 c=mix(uSkyHor,uSkyTop,pow(y,0.6));
-        c+=uSunCol*pow(max(dot(d,uSun),0.0),140.0)*0.8;
+        c+=uSunCol*pow(max(dot(d,uSun),0.0),140.0)*0.8*uGlare;
         return c;
       }
       void main(){
@@ -106,13 +107,16 @@ export function createSea(islands) {
         float F=0.02+0.98*pow(1.0-max(dot(N,V),0.0),5.0);
         vec3 Rf=reflect(-V,N);
         col=mix(col,sky(Rf),F);
-        // tight sun sparkle on ripple normals
+        // tight sun sparkle on ripple normals (scaled by the glare setting)
         vec3 H=normalize(V+uSun);
-        col+=uSunCol*pow(max(dot(N,H),0.0),340.0)*0.8;
-        col+=uSunCol*pow(max(dot(N,H),0.0),40.0)*0.2; // wider lobe so glints don't pop
-        // whitecaps only in rough weather
+        col+=uSunCol*pow(max(dot(N,H),0.0),340.0)*0.8*uGlare;
+        col+=uSunCol*pow(max(dot(N,H),0.0),40.0)*0.2*uGlare; // wider lobe so glints don't pop
+        // whitecaps only in rough weather. Crest threshold is RELATIVE to the max
+        // possible wave height (sum of amplitudes = 1.08*uAmp) — the old absolute
+        // uAmp*1.3 was unreachable, clipping whitecaps to ~45% (Deep QC SEA9).
         float cap=smoothstep(1.15,1.6,uAmp);
-        col=mix(col,vec3(0.92),cap*smoothstep(uAmp*0.9,uAmp*1.3,vH)*0.18);
+        float hn=vH/(1.08*max(uAmp,0.001));
+        col=mix(col,vec3(0.92),cap*smoothstep(0.45,0.85,hn)*0.30);
         // shore foam
         float sn=noise(vW.xz*0.35+vec2(uTime*0.7,uTime*0.4));
         float shore=smoothstep(1.6,0.35,t)*(0.55+0.45*sn);
@@ -130,6 +134,7 @@ export function createSea(islands) {
   mesh.frustumCulled = false;
   return {
     mesh, uni,
+    setGlare(v) { uni.uGlare.value = Math.max(0, Math.min(1, v)); },
     update(t, playerX, playerZ, camPos, w) {
       uni.uTime.value = t;
       uni.uPlayer.value.set(playerX, playerZ);
@@ -142,7 +147,9 @@ export function createSea(islands) {
         uni.uVis.value = w.vis;
         uni.uSunCol.value.setScalar(0.75 + w.sun * 0.45);
       }
-      mesh.position.set(Math.round(playerX / 4) * 4, 0, Math.round(playerZ / 4) * 4);
+      // Deep review: no grid snap — waves/foam are world-space, so continuous
+      // follow is seamless; the old 4 m snap re-sampled the wave lattice and popped.
+      mesh.position.set(playerX, 0, playerZ);
     },
   };
 }

@@ -22,10 +22,17 @@ function makeNoise() {
 }
 
 // Count a one-shot against the voice cap; releases when its source ends.
+// Safety net (Deep QC SO7/SO10): if onended never fires (e.g. the context gets
+// suspended mid-play) the voice would stay counted forever and eventually wedge
+// the cap at MAX_VOICES, silencing every future one-shot. A released-flag +
+// timeout guarantees exactly one release per voice.
 function takeVoice(src) {
   if (voices >= MAX_VOICES) { try { src.stop(); } catch (_) {} return false; }
   voices++;
-  src.onended = () => { voices--; };
+  let released = false;
+  const release = () => { if (!released) { released = true; voices = Math.max(0, voices - 1); } };
+  src.onended = release;
+  setTimeout(release, 4000); // longest SFX is <1s, so this only fires if onended was missed
   return true;
 }
 
@@ -107,6 +114,39 @@ export const sound = {
       o.connect(g).connect(master);
       o.start(t); o.stop(t + 0.45);
       takeVoice(n);
+    } catch (_) {}
+  },
+
+  // Small gun shot (current broadside guns). The big `cannon()` boom is kept
+  // for future heavier cannons (shot 32+ / bombards). size: 0..1 scales it.
+  cannonSmall(size) {
+    try {
+      if (!ready()) return;
+      const s = Math.max(0.3, Math.min(1, size === undefined ? 0.5 : size));
+      const t = ctx.currentTime;
+      // sharp crack (highpassed noise snap)
+      const c = noiseBurst(t, 0.09, 'highpass', 1400, 0.5 * s);
+      // body: short midrange thump
+      const o = ctx.createOscillator();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(220 * (1.2 - 0.4 * s), t);
+      o.frequency.exponentialRampToValueAtTime(70, t + 0.12);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.35 * s, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+      o.connect(g).connect(master);
+      o.start(t); o.stop(t + 0.2);
+      // tail: soft powder puff
+      const p = noiseBurst(t + 0.02, 0.25, 'lowpass', 800, 0.18 * s);
+      takeVoice(c); takeVoice(o); takeVoice(p);
+    } catch (_) {}
+  },
+
+  // Volume 0..1, tweakable mid-game from the settings panel.
+  setVolume(v) {
+    try {
+      if (!ctx || !master) return;
+      master.gain.setTargetAtTime(Math.max(0, Math.min(1, v)), ctx.currentTime, 0.05);
     } catch (_) {}
   },
 

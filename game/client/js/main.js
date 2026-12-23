@@ -1,11 +1,19 @@
 // They Drown client — top-down PvPvE prototype.
 import * as THREE from 'three';
-import { MAP, FACTIONS, ISLANDS, distToHome, xpForLevel } from '/shared/world.js';
+import { MAP, FACTIONS, ISLANDS, distToHome, xpForLevel, CANNONS, effFromCos } from '/shared/world.js';
 import { createSea, waveY } from './sea.js';
 import { buildWorld } from './world.js';
-import { ShipNet, Shots, buildSloop, preloadSloop, attachWake } from './ships.js';
+import { ShipNet, Shots, buildSloop, preloadSloop, createWake } from './ships.js';
 import { createWeather } from './weather.js';
 import { sound } from './sound.js';
+
+// ---------- settings (persisted) ----------
+const settings = (() => {
+  let s = { v: 1, glare: 0.45, shake: true, volume: 0.9 };
+  try { Object.assign(s, JSON.parse(localStorage.getItem('td_settings') || '{}')); } catch (_) {}
+  return s;
+})();
+function saveSettings() { try { localStorage.setItem('td_settings', JSON.stringify(settings)); } catch (_) {} }
 
 // ---------- three setup ----------
 const canvas = document.getElementById('c');
@@ -52,9 +60,28 @@ const startBtn = document.getElementById('start');
 nameIn.oninput = updStart;
 function updStart() { startBtn.disabled = !(nameIn.value.trim() && selFaction >= 0); }
 
+// ---------- settings panel ----------
+const setPanel = document.getElementById('setPanel');
+document.getElementById('gearBtn').onclick = () => { setPanel.style.display = setPanel.style.display === 'block' ? 'none' : 'block'; };
+const glareIn = document.getElementById('glareIn'), glareVal = document.getElementById('glareVal');
+const shakeIn = document.getElementById('shakeIn');
+const volIn = document.getElementById('volIn'), volVal = document.getElementById('volVal');
+function applySettings() {
+  sea.setGlare(settings.glare);
+  sound.setVolume(settings.volume);
+  glareIn.value = settings.glare; glareVal.textContent = Math.round(settings.glare * 100) + '%';
+  shakeIn.checked = settings.shake;
+  volIn.value = settings.volume; volVal.textContent = Math.round(settings.volume * 100) + '%';
+}
+glareIn.oninput = () => { settings.glare = +glareIn.value; sea.setGlare(settings.glare); glareVal.textContent = Math.round(settings.glare * 100) + '%'; saveSettings(); };
+shakeIn.onchange = () => { settings.shake = shakeIn.checked; saveSettings(); };
+volIn.oninput = () => { settings.volume = +volIn.value; sound.setVolume(settings.volume); volVal.textContent = Math.round(settings.volume * 100) + '%'; saveSettings(); };
+applySettings();
+
 // ---------- state ----------
 let ws = null, myId = -1, myFaction = 0, myLv = 1, myXp = 0, myLoot = 0, myHp = 100, isAdmin = false;
 let myShip = null, snapPx = 0, snapPz = 0, haveSnap = false;
+let myWake = null, tGlobal = 0;
 let weatherNow = { state: 'BREEZE', wd: 0, ws: 9, amp: 1, fog: 0.35, shadow: 450, vis: 750, sun: 1 };
 const keys = {};
 const xh = document.getElementById('xh');
@@ -64,8 +91,23 @@ addEventListener('mousemove', (e) => {
   xh.style.left = e.clientX + 'px';
   xh.style.top = e.clientY + 'px';
 });
-addEventListener('keydown', (e) => { keys[e.code] = true; if (e.code === 'Space') { e.preventDefault(); fire(); } });
+let cannonIdx = 1; // Long Gun by default; 1/2/3 switch cannon type
+addEventListener('keydown', (e) => {
+  keys[e.code] = true;
+  if (e.code === 'Space') { e.preventDefault(); fire(); }
+  if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+    cannonIdx = +e.code.slice(5) - 1;
+    send({ t: 'cannon', i: cannonIdx });
+    updCannonHud();
+  }
+});
 addEventListener('keyup', (e) => (keys[e.code] = false));
+function updCannonHud() {
+  const c = CANNONS[cannonIdx];
+  document.getElementById('cannonHud').textContent =
+    `[${cannonIdx + 1}] ${c.name} · ±${c.cone}° · ${c.range}m`;
+}
+updCannonHud();
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('mousedown', (e) => {
   if (e.button === 2) { inspect(e); return; }
@@ -82,7 +124,8 @@ function inspect(e) {
   const gp = groundPoint(e);
   if (!gp || !myShip) return;
   let best = null, bd = 60;
-  if (Math.hypot(gp.x - myShip.position.x, gp.z - myShip.position.z) < bd) best = { self: true };
+  const dSelf = Math.hypot(gp.x - myShip.position.x, gp.z - myShip.position.z);
+  if (dSelf < bd) { bd = dSelf; best = { self: true }; } // own ship wins ties — a farther remote must not steal the inspect (Deep QC M7)
   for (const [id, s] of ships.map) {
     const d = Math.hypot(gp.x - s.g.position.x, gp.z - s.g.position.z);
     if (d < bd) { bd = d; best = Object.assign({ id }, entsInfo[id] || {}); }
@@ -116,19 +159,38 @@ function aimDir(e) {
   }
   return null;
 }
+let lastFireAt = -1e9;
 function fire(e) {
   if (!ws || ws.readyState !== 1 || !myShip) return;
+  const c = CANNONS[cannonIdx];
+  // local reload gate (server rejects anyway — both sides gate, Deep QC trap 5)
+  if (performance.now() - lastFireAt < c.reload) return;
   const ev = e || lastAim;
   let d = ev ? aimDir(ev) : null;
   const f = new THREE.Vector3(Math.sin(myShip.rotation.y), 0, Math.cos(myShip.rotation.y));
   if (!d) d = f.clone();
-  // the crosshair side picks the cannon: port or starboard (one gun per side)
+  // (1) the crosshair side picks the cannon: port or starboard — from the RAW
+  // cursor dir, before any clamping
   const rx = f.z, rz = -f.x;
   const sgn = d.x * rx + d.z * rz >= 0 ? 1 : -1;
+  // (2) clamp the aim into the cannon cone around the beam normal (broadside
+  // rule: shots only fly from the sides, cone/range per cannon type)
+  const coneRad = c.cone * Math.PI / 180;
+  const na = Math.atan2(rx * sgn, rz * sgn), da = Math.atan2(d.x, d.z);
+  let rel = da - na;
+  while (rel > Math.PI) rel -= 2 * Math.PI;
+  while (rel < -Math.PI) rel += 2 * Math.PI;
+  rel = Math.max(-coneRad, Math.min(coneRad, rel));
+  const ca = na + rel;
+  d.set(Math.sin(ca), 0, Math.cos(ca));
   const mx = myShip.position.x + rx * sgn * 5, mz = myShip.position.z + rz * sgn * 5;
-  ws.send(JSON.stringify({ t: 'fire', dx: d.x, dz: d.z, side: sgn > 0 ? 's' : 'p' }));
-  shots.flash(mx, mz);
+  ws.send(JSON.stringify({ t: 'fire', dx: d.x, dz: d.z, side: sgn > 0 ? 's' : 'p', cannon: cannonIdx }));
+  shots.volley(mx, mz, myShip.rotation.y); // ripple bow→stern like the reference broadside
   shots.fire(mx + d.x * 3, mz + d.z * 3, d.x, d.z);
+  sound.cannonSmall([0.4, 0.6, 0.85][cannonIdx]); // small gun report; big boom reserved for future heavier guns
+  // recoil heel: broadside kick rolls the hull away from the fired side
+  if (myShip.userData) myShip.userData.bRv = (myShip.userData.bRv || 0) - sgn * 0.12;
+  lastFireAt = performance.now();
   xh.classList.toggle('s', sgn > 0);
 }
 
@@ -144,8 +206,9 @@ startBtn.onclick = async () => {
   document.getElementById('ov').style.display = 'none';
   sound.init();
   await preloadSloop(); // uses /client/assets/sloop.glb when present
-  myShip = attachWake(buildSloop(selFaction));
+  myShip = buildSloop(selFaction);
   scene.add(myShip);
+  myWake = createWake(scene, (x, z) => waveY(x, z, tGlobal, windVec(weatherNow.wd), weatherNow.amp) * 0.5);
   xh.style.left = '-100px'; xh.style.top = '-100px';
   xh.style.display = 'block';
   connect();
@@ -159,17 +222,28 @@ function onMsg(m) {
     toast('Welcome aboard, ' + m.name + '. Home waters: ' + FACTIONS[myFaction].sea);
   } else if (m.t === 'snap') {
     snapPx = m.px; snapPz = m.pz; haveSnap = true;
+    // reconcile own heading + speed with the authority (wrapped delta, Deep QC)
+    if (myShip && typeof m.h === 'number') {
+      let dh = m.h - myShip.rotation.y;
+      while (dh > Math.PI) dh -= 2 * Math.PI;
+      while (dh < -Math.PI) dh += 2 * Math.PI;
+      myShip.rotation.y += dh * 0.15;
+    }
+    if (myShip && typeof m.sp === 'number') myShip.userData.sp = m.sp;
     const seen = new Set();
     for (const s of m.s) { seen.add(s.i); entsInfo[s.i] = s; ships.snap(s.i, s.x, s.z, s.h, s.f, s.lv, s.ty, s.n, s.sp); }
     for (const id of [...ships.map.keys()]) if (!seen.has(id) && id !== myId) ships.remove(id);
     if (m.hp !== undefined) { myHp = m.hp; document.getElementById('hp').style.width = Math.max(0, myHp) + '%'; }
+    if (typeof m.xp === 'number') myXp = m.xp; // XP bar + gold track live off the authoritative snapshot (Deep QC M17/M18)
+    if (typeof m.loot === 'number') myLoot = m.loot;
   } else if (m.t === 'weath') setWeather(m.w);
   else if (m.t === 'ev') onEv(m.e);
 }
 function onEv(e) {
   if (e.k === 'shot' || e.k === 'eshot') {
     shots.fire(e.x, e.z, e.dx, e.dz);
-    if (e.k === 'shot' && e.by === nameIn.value.trim()) sound.cannon();
+    shots.flash(e.x, e.z); // muzzle flash for remote shots too
+    // (own shot sound is played locally in fire() — small gun report)
   } else if (e.k === 'hit') {
     floater(e.x, e.z, e.d);
     if (myShip && Math.hypot(e.x - myShip.position.x, e.z - myShip.position.z) < 30) {
@@ -181,7 +255,7 @@ function onEv(e) {
     }
   } else if (e.k === 'sink') { shots.splash(e.x, e.z); sound.splash(); if (e.g) toast('Sunk! +' + e.g + ' loot'); }
   else if (e.k === 'loot') { sound.pickup(); toast('+' + e.g + ' gold'); }
-  else if (e.k === 'lvl') { myLv = e.lv; toast('⭐ ' + e.m); }
+  else if (e.k === 'lvl') { myLv = e.lv; if (typeof e.xp === 'number') myXp = e.xp; toast('⭐ ' + e.m); }
   else if (e.k === 'zone') toast(e.m);
   else if (e.k === 'sunk') { toast('☠ ' + e.m); }
 }
@@ -222,50 +296,93 @@ function loop() {
   lastT = now;
   const t = now / 1000;
 
-  // local ship prediction (mirror of server physics)
+  // local ship prediction (EXACT mirror of server physics — shared polar table)
   if (myShip && haveSnap) {
     const th = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 0.6 : 0);
-    const ru = (keys.KeyA || keys.ArrowLeft ? 1 : 0) + (keys.KeyD || keys.ArrowRight ? -1 : 0);
+    // helm ramp (tides-of-fortune feel): rate-limited rudder, not a snap.
+    // 2.2/s building, 4.5/s reversing the helm, 3.5/s centring on release.
+    const ruTarget = (keys.KeyA || keys.ArrowLeft ? 1 : 0) + (keys.KeyD || keys.ArrowRight ? -1 : 0);
+    const ud0 = myShip.userData;
+    let ruRate = ruTarget === 0 ? 3.5 : (ruTarget * (ud0.ru || 0) < 0 ? 4.5 : 2.2);
+    const ruStep = ruRate * dt;
+    ud0.ru = (ud0.ru || 0) + Math.max(-ruStep, Math.min(ruStep, ruTarget - (ud0.ru || 0)));
+    const ru = ud0.ru;
     if (ws && ws.readyState === 1 && now - (loop.iT || 0) > 66) {
       loop.iT = now;
-      ws.send(JSON.stringify({ t: 'input', th, ru }));
+      ws.send(JSON.stringify({ t: 'input', th, ru: Math.round(ru * 1000) / 1000 }));
     }
     const w = windVec(weatherNow.wd);
     const fx = Math.sin(myShip.rotation.y), fz = Math.cos(myShip.rotation.y);
     const cosT = fx * w.x + fz * w.z;
-    // points-of-sail table (mirror of server, Deep QC)
-    const EFF = [[-1, .45], [-.87, .55], [-.5, .8], [0, 1], [.5, .92], [.87, .75], [1, .65]];
-    let eff = .65;
-    for (let i = 1; i < EFF.length; i++) if (cosT <= EFF[i][0]) { eff = EFF[i - 1][1] + (EFF[i][1] - EFF[i - 1][1]) * (cosT - EFF[i - 1][0]) / (EFF[i][0] - EFF[i - 1][0]); break; }
+    const eff = effFromCos(cosT); // shared polar — same curve as the server
+    const down = Math.max(0, cosT);
     const smooth01 = (x) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
     let sp = myShip.userData.sp || 0;
-    sp += 13 * eff * th * (1 + (weatherNow.ws - 9) * 0.03) * dt;
+    if (th >= 0) sp += 13 * eff * th * (1 + (weatherNow.ws - 9) * 0.03) * dt;
+    else { sp *= 1 - 2.5 * (-th) * dt; if (Math.abs(sp) < 0.5) sp -= 2.0 * eff * (-th) * dt; }
     sp *= 1 - 1.1 * dt;
-    const maxSp = (16 + weatherNow.ws * 0.25) * (1 + 0.25 * Math.max(0, cosT));
-    sp = Math.max(-6, Math.min(maxSp, sp));
+    // downwind push channel (wind carries you from behind)
+    const push = 4.5 * down * down * (0.35 + weatherNow.ws / 24);
+    const ud = myShip.userData;
+    ud.vx = (ud.vx || 0) + w.x * push * dt;
+    ud.vz = (ud.vz || 0) + w.z * push * dt;
+    const maxSp = 16 + weatherNow.ws * 0.25;
+    sp = Math.max(-3, Math.min(maxSp, sp));
     myShip.userData.sp = sp;
     const spN = Math.min(1, Math.abs(sp) / 9);
-    const gate = 0.15 + 0.85 * smooth01((Math.abs(sp) - 0.5) / 2.5);
+    const gate = 0.25 + 0.75 * smooth01((Math.abs(sp) - 0.5) / 2.5);
     const damp = 1 - 0.25 * Math.max(0, Math.min(1, (Math.abs(sp) - 12) / 16));
-    myShip.rotation.y += ru * dt * (0.55 + 1.1 * spN) * gate * damp;
-    const lea = 2.5 * (0.3 + (0.7 * weatherNow.ws) / 24);
-    const ud = myShip.userData;
-    if (Math.abs(sp) > 0.5) { ud.vx = (ud.vx || 0) + w.x * lea * dt; ud.vz = (ud.vz || 0) + w.z * lea * dt; }
-    ud.vx = (ud.vx || 0) * (1 - 1.6 * dt); ud.vz = (ud.vz || 0) * (1 - 1.6 * dt);
+    myShip.rotation.y += ru * dt * (0.7 + 1.2 * spN) * gate * damp;
+    // leeway: drift with the wind, reduced when running dead downwind
+    const lea = 2.5 * (0.3 + (0.7 * weatherNow.ws) / 24) * (1 - 0.6 * down);
+    if (Math.abs(sp) > 0.5) { ud.vx += w.x * lea * dt; ud.vz += w.z * lea * dt; }
+    ud.vx *= (1 - 1.6 * dt); ud.vz *= (1 - 1.6 * dt);
     myShip.position.x += (fx * sp + ud.vx) * dt;
     myShip.position.z += (fz * sp + ud.vz) * dt;
     // soft correct to authoritative
     myShip.position.x += (snapPx - myShip.position.x) * 0.12;
     myShip.position.z += (snapPz - myShip.position.z) * 0.12;
-    myShip.position.y = waveY(myShip.position.x, myShip.position.z, t, w, weatherNow.amp) * 0.5;
-    // send hp-less snap back? server owns hp
   }
   const px = myShip ? myShip.position.x : 0, pz = myShip ? myShip.position.z : 0;
 
+  // buoyancy: 5 wave samples → heave/pitch/roll on damped springs
+  // (tides-of-fortune feel: the hull rides the Gerstner sea instead of sliding)
+  if (myShip) {
+    const ud = myShip.userData;
+    if (!ud.orderSet) { myShip.rotation.order = 'YXZ'; ud.orderSet = true; } // local pitch/roll under heading
+    const wB = windVec(weatherNow.wd);
+    const bfx = Math.sin(myShip.rotation.y), bfz = Math.cos(myShip.rotation.y);
+    const L = 13, B = 4.5; // sloop length / beam (m)
+    const hC = waveY(px, pz, t, wB, weatherNow.amp);
+    const hBow = waveY(px + bfx * L * 0.42, pz + bfz * L * 0.42, t, wB, weatherNow.amp);
+    const hStern = waveY(px - bfx * L * 0.42, pz - bfz * L * 0.42, t, wB, weatherNow.amp);
+    const hPort = waveY(px - bfz * B * 0.5, pz + bfx * B * 0.5, t, wB, weatherNow.amp);
+    const hStbd = waveY(px + bfz * B * 0.5, pz - bfx * B * 0.5, t, wB, weatherNow.amp);
+    const wantY = (hC + hBow + hStern + hPort + hStbd) / 5 - 0.35; // sit at draft
+    const wantPitch = Math.atan2(hStern - hBow, L * 0.84); // bow-high → nose up
+    const sideWind = wB.x * bfz - wB.z * bfx; // wind across the beam (+ = from port)
+    const heel = sideWind * 0.012 * Math.min(1, weatherNow.ws / 20);
+    const wantRoll = Math.atan2(hPort - hStbd, B) * 0.6 + heel;
+    const spr = (key, vkey, want, k, c) => {
+      ud[vkey] = (ud[vkey] || 0) + ((want - (ud[key] || 0)) * k - (ud[vkey] || 0) * c) * dt;
+      ud[key] = (ud[key] || 0) + ud[vkey] * dt;
+    };
+    spr('bY', 'bYv', wantY, 6, 3.5);
+    spr('bP', 'bPv', wantPitch, 8, 3.0);
+    spr('bR', 'bRv', wantRoll, 7, 2.2); // slightly lively roll
+    myShip.position.y = ud.bY;
+    myShip.rotation.x = ud.bP;
+    myShip.rotation.z = ud.bR;
+  }
+
   sea.update(t, px, pz, camera.position, weatherNow);
   weather.update(t, px, pz);
+  tGlobal = t;
   ships.update(now, (x, z) => waveY(x, z, t, windVec(weatherNow.wd), weatherNow.amp), camera.position);
-  if (myShip && myShip.userData.wakeMat) myShip.userData.wakeMat.opacity = Math.min(0.4, Math.max(0, (Math.abs(myShip.userData.sp || 0) - 2) / 22));
+  if (myShip && myWake) {
+    myWake.push(px, pz, myShip.rotation.y, myShip.userData.sp || 0, now);
+    myWake.update(now, (x, z) => waveY(x, z, t, windVec(weatherNow.wd), weatherNow.amp) * 0.5);
+  }
   shots.update();
   if (now - rockT > 400) { rockT = now; world.streamRocks(px, pz); }
 
@@ -278,7 +395,7 @@ function loop() {
   loop.lead = loop.lead || new THREE.Vector3();
   loop.lead.lerp(leadT, 0.06);
   loop.shake = Math.max(0, (loop.shake || 0) - dt * 6);
-  const sh = loop.shake * 1.5;
+  const sh = settings.shake ? loop.shake * 1.5 : 0;
   camera.position.set(
     px + camOff.x + loop.lead.x + (Math.random() - 0.5) * sh,
     camOff.y,
@@ -294,10 +411,11 @@ function loop() {
     const tier = dh < 900 ? 0 : dh < 2600 ? 1 : dh < 5200 ? 2 : dh < 7800 ? 3 : 4;
     const badge = document.getElementById('badge');
     if (badge.dataset.t !== String(tier)) {
+      const first = badge.dataset.t === undefined; // no zone chime on the spawn frame (Deep QC M10)
       badge.dataset.t = tier;
       badge.textContent = ['SAFE — port waters', 'FIRST WATERS', 'MID WATERS', 'DEEP WATERS', 'THE MAW'][tier];
       badge.className = tier === 0 ? 'safe' : 'hostile';
-      if (tier === 0) sound.zoneSafe(); else sound.zoneHostile();
+      if (!first) { if (tier === 0) sound.zoneSafe(); else sound.zoneHostile(); }
     }
     const pveLv = Math.max(1, Math.min(30, 1 + Math.floor(dh / 700)));
     document.getElementById('zone').innerHTML = inSafe
@@ -305,7 +423,7 @@ function loop() {
       : `Open water — hostile · PvE ≈ lv ${pveLv}`;
     document.getElementById('hSub').textContent = `${FACTIONS[myFaction].name} · Lv ${myLv} · ${myLoot} gold · ${Math.round(px)},${Math.round(pz)}`;
     const cur = xpForLevel(myLv), next = xpForLevel(myLv + 1);
-    document.getElementById('xp').style.width = Math.min(100, ((myXp - cur) / (next - cur)) * 100) + '%';
+    document.getElementById('xp').style.width = Math.max(0, Math.min(100, ((myXp - cur) / (next - cur)) * 100)) + '%';
   }
   renderer.render(scene, camera);
 }
