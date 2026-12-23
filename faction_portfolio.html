@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>They Drown — Faction Portfolio</title>
+<style>
+  :root{
+    --ocean:#0b2740; --ocean2:#0e3050; --ink:#e8ecf2; --dim:#9fb0c3;
+    --card:#101c2c; --line:#22344a;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:linear-gradient(#081c30,#0b2740 40%,#081c30);
+       color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,sans-serif;padding:28px 20px 60px}
+  h1{font-size:26px;letter-spacing:2px;margin:0 0 4px;text-align:center}
+  .sub{text-align:center;color:var(--dim);margin:0 auto 26px;max-width:760px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));
+        gap:18px;max-width:1240px;margin:0 auto}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;
+        overflow:hidden;display:flex;flex-direction:column}
+  .card h2{margin:0;padding:12px 16px 2px;font-size:19px;display:flex;align-items:center;gap:10px}
+  .glyph{font-family:monospace;font-size:20px}
+  .role{padding:0 16px 8px;color:var(--dim);font-size:13px}
+  canvas{width:100%;height:auto;display:block;background:var(--ocean)}
+  .swatches{display:flex;gap:8px;padding:12px 16px 4px}
+  .sw{flex:1;border-radius:8px;overflow:hidden;border:1px solid var(--line);
+      font-size:11px;text-align:center}
+  .sw .chip{height:34px}
+  .sw .lbl{padding:3px 2px;color:var(--dim);background:#0c1624}
+  .meta{padding:8px 16px 4px;font-size:13px;color:var(--dim)}
+  .meta b{color:var(--ink)}
+  .take{margin:8px 16px 14px;padding:10px 12px;border-left:3px solid var(--acc,#C9A227);
+        background:#0c1624;border-radius:0 8px 8px 0;font-size:13px}
+  .take b{color:var(--acc,#C9A227)}
+  h3{max-width:1240px;margin:34px auto 10px;font-size:17px;letter-spacing:1px}
+  table{border-collapse:collapse;max-width:1240px;width:100%;margin:0 auto;font-size:13px}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left}
+  th{background:#0c1624;color:var(--dim);font-weight:600}
+  .dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px;
+       vertical-align:-1px}
+  .opinion{max-width:1240px;margin:14px auto 0;background:var(--card);
+           border:1px solid var(--line);border-radius:12px;padding:16px 20px}
+  .opinion li{margin:7px 0}
+  .opinion .verdict{color:#7fd08a}
+  .opinion .warn{color:#e0a44c}
+</style>
+</head>
+<body>
+<h1>THEY DROWN — FACTION PORTFOLIO</h1>
+<p class="sub">3 colored faction themes · spec from Deep (coordinator) + builder's take.
+Ocean base is <span class="dot" style="background:#0b2740"></span><code>#0b2740</code> — every palette below is checked against it.</p>
+
+<div class="grid">
+
+  <div class="card" style="--acc:#C9A227">
+    <h2><span class="glyph" style="color:#C9A227">&#9650;</span> The Crown's Wake</h2>
+    <div class="role">Naval hunters — the law. Intercept on a bearing, pursue on sight. You profit from escaping, not killing.</div>
+    <canvas id="c0" width="420" height="230"></canvas>
+    <div class="swatches">
+      <div class="sw"><div class="chip" style="background:#1F4E9C"></div><div class="lbl">hull · #1F4E9C</div></div>
+      <div class="sw"><div class="chip" style="background:#E8ECF2"></div><div class="lbl">sails · #E8ECF2</div></div>
+      <div class="sw"><div class="chip" style="background:#C9A227"></div><div class="lbl">accent · #C9A227</div></div>
+    </div>
+    <div class="meta"><b>Where:</b> rare in shallows, common mid-water. <b>Behavior:</b> Bearing Intercept — aims 1.5&nbsp;s ahead of you; sharp heading changes break it.</div>
+    <div class="take"><b>My take:</b> Agree, with one fix. Cobalt hull alone is too close to the ocean — commit to the white-sail silhouette and add the gold waterline stripe so the hull never reads as "blue blob on blue water."</div>
+  </div>
+
+  <div class="card" style="--acc:#D9480F">
+    <h2><span class="glyph" style="color:#D9480F">&#10005;</span> The Drowned Company</h2>
+    <div class="role">Pirate rivals — the competition. They steal your loot pickups and hunt you on the return leg when you're loaded with gold.</div>
+    <canvas id="c1" width="420" height="230"></canvas>
+    <div class="swatches">
+      <div class="sw"><div class="chip" style="background:#5C1A1A"></div><div class="lbl">hull · #5C1A1A</div></div>
+      <div class="sw"><div class="chip" style="background:#2B2B2B"></div><div class="lbl">sails · #2B2B2B</div></div>
+      <div class="sw"><div class="chip" style="background:#D9480F"></div><div class="lbl">accent · #D9480F</div></div>
+    </div>
+    <div class="meta"><b>Where:</b> common everywhere, prefer hunting you on the return leg. <b>Behavior:</b> Loot Snatch — grabs pickups before you do; only fights you when empty-handed you're close, or you're carrying loot.</div>
+    <div class="take"><b>My take:</b> Agree — strongest rival fantasy of the three. Only risk is ember lanterns vs the pale-gold Port Mercy beacon; keep lanterns small and lean on the tattered-sail silhouette. Port traders later = good meta hook.</div>
+  </div>
+
+  <div class="card" style="--acc:#9B5DE5">
+    <h2><span class="glyph" style="color:#9B5DE5">~</span> The Abyssal Choir</h2>
+    <div class="role">The Deep's own — horror. No ships; they claim water with pulsing zones. Richest loot (cursed chests) lives inside.</div>
+    <canvas id="c2" width="420" height="230"></canvas>
+    <div class="swatches">
+      <div class="sw"><div class="chip" style="background:#2E8B7A"></div><div class="lbl">body · #2E8B7A</div></div>
+      <div class="sw"><div class="chip" style="background:#12181C"></div><div class="lbl">void · #12181C</div></div>
+      <div class="sw"><div class="chip" style="background:#9B5DE5"></div><div class="lbl">accent · #9B5DE5</div></div>
+    </div>
+    <div class="meta"><b>Where:</b> deep tier only; +100% on the return leg if you carry a cursed chest. <b>Behavior:</b> Claimed Water — 2.5&nbsp;s snare timer inside violet rings; a drowned wreck homing on cursed-loot carriers follows you home.</div>
+    <div class="take"><b>My take:</b> Best identity of the set. The violet pulse is the clearest telegraph Deep proposed — keep it, and render the snare timer as an on-screen arc so the 2.5&nbsp;s is readable under pressure.</div>
+  </div>
+</div>
+
+<h3>PALETTE SEPARATION MATRIX</h3>
+<table>
+  <tr><th></th><th>Crown's Wake</th><th>Drowned Company</th><th>Abyssal Choir</th><th>Ocean base</th></tr>
+  <tr><td>Dominant hue</td><td>Blue + white</td><td>Red + black</td><td>Teal + black</td><td><span class="dot" style="background:#0b2740"></span>Dark navy</td></tr>
+  <tr><td>Accent</td><td><span class="dot" style="background:#C9A227"></span>Gold #C9A227</td><td><span class="dot" style="background:#D9480F"></span>Ember #D9480F</td><td><span class="dot" style="background:#9B5DE5"></span>Violet #9B5DE5</td><td>—</td></tr>
+  <tr><td>Distance read</td><td>White sail mass</td><td>Red hull, orange dot</td><td>Teal mass, violet pulse</td><td>Flat dark</td></tr>
+  <tr><td>HUD glyph</td><td>&#9650; chevron</td><td>&#10005; cross</td><td>~ wave</td><td>—</td></tr>
+</table>
+
+<h3>MY POINT (builder's verdict)</h3>
+<div class="opinion">
+  <ul>
+    <li><span class="verdict">&#10003; The triangle works:</span> chase (Crown) / competition (Company) / environment (Choir) cover three different kinds of danger — no redundancy.</li>
+    <li><span class="verdict">&#10003; Endorse the glyphs:</span> color + shape on every HUD marker makes the set colorblind-safe for free.</li>
+    <li><span class="warn">&#9888; One real collision:</span> Crown blue vs ocean is the only close pair; solved by sail-dominant silhouettes + gold stripe (shown in preview).</li>
+    <li><span class="verdict">&#10003; Depth-band weighting is concrete and implementable</span> — pure M3 addition (factions.js + spawner weights), no rework of M1.</li>
+    <li><b>My one addition:</b> let the Company trade in port (sell loot / buy cannonballs) so all three factions touch the meta loop, not just combat.</li>
+  </ul>
+</div>
+
+<script>
+const OCEAN_TOP="#0e3050", OCEAN_BOT="#0b2740";
+function ocean(ctx,w,h,t){
+  const g=ctx.createLinearGradient(0,0,0,h);
+  g.addColorStop(0,OCEAN_TOP); g.addColorStop(1,OCEAN_BOT);
+  ctx.fillStyle=g; ctx.fillRect(0,0,w,h);
+  ctx.strokeStyle="rgba(255,255,255,0.07)"; ctx.lineWidth=1;
+  for(let i=0;i<6;i++){
+    ctx.beginPath();
+    const y=h*0.58+i*15;
+    for(let x=0;x<=w;x+=8) ctx.lineTo(x, y+Math.sin(x*0.05+t*1.4+i*1.7)*2.2);
+    ctx.stroke();
+  }
+}
+function glyph(ctx,f){
+  ctx.fillStyle=f.accent; ctx.font="bold 22px monospace";
+  ctx.fillText(f.glyph,14,28);
+}
+function ship(ctx,w,h,f,t){
+  ocean(ctx,w,h,t);
+  const wl=h*0.66, cx=w*0.5;
+  // hull
+  ctx.fillStyle=f.hull; ctx.beginPath();
+  ctx.moveTo(cx-95,wl);
+  ctx.quadraticCurveTo(cx-82,wl+30,cx-18,wl+34);
+  ctx.lineTo(cx+58,wl+30);
+  ctx.quadraticCurveTo(cx+100,wl+20,cx+108,wl-16);
+  ctx.lineTo(cx+90,wl-6);
+  ctx.closePath(); ctx.fill();
+  if(f.stripe){
+    ctx.strokeStyle=f.accent; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.moveTo(cx-92,wl+5); ctx.lineTo(cx+102,wl-11); ctx.stroke();
+  }
+  // mast
+  ctx.strokeStyle="#3a2a1a"; ctx.lineWidth=4;
+  ctx.beginPath(); ctx.moveTo(cx-6,wl-4); ctx.lineTo(cx-6,wl-120); ctx.stroke();
+  // sail
+  ctx.fillStyle=f.sail; ctx.beginPath();
+  ctx.moveTo(cx-2,wl-114);
+  ctx.quadraticCurveTo(cx+68,wl-86,cx+58,wl-16);
+  if(f.tattered){
+    ctx.lineTo(cx+44,wl-26); ctx.lineTo(cx+36,wl-12); ctx.lineTo(cx+24,wl-24);
+    ctx.lineTo(cx+12,wl-10); ctx.lineTo(cx-2,wl-20);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle="rgba(0,0,0,0.4)"; ctx.lineWidth=1.5; ctx.stroke();
+  }else{
+    ctx.quadraticCurveTo(cx+20,wl-6,cx-2,wl-20);
+    ctx.closePath(); ctx.fill();
+  }
+  // flag
+  ctx.fillStyle=f.accent; ctx.beginPath();
+  ctx.moveTo(cx-6,wl-120); ctx.lineTo(cx+24,wl-113); ctx.lineTo(cx-6,wl-105);
+  ctx.closePath(); ctx.fill();
+  // stern lantern (pulsing)
+  const p=0.6+0.4*Math.sin(t*3);
+  const lg=ctx.createRadialGradient(cx+96,wl-18,0,cx+96,wl-18,8+16*p);
+  lg.addColorStop(0,f.accent); lg.addColorStop(1,"rgba(0,0,0,0)");
+  ctx.fillStyle=lg; ctx.beginPath(); ctx.arc(cx+96,wl-18,24,0,7); ctx.fill();
+  ctx.fillStyle=f.accent; ctx.beginPath(); ctx.arc(cx+96,wl-18,3.4,0,7); ctx.fill();
+  glyph(ctx,f);
+}
+function choir(ctx,w,h,f,t){
+  ocean(ctx,w,h,t);
+  const cx=w/2, cy=h*0.66;
+  // teal glow mass
+  const tg=ctx.createRadialGradient(cx,cy,4,cx,cy,95);
+  tg.addColorStop(0,"rgba(46,139,122,0.55)"); tg.addColorStop(1,"rgba(46,139,122,0)");
+  ctx.fillStyle=tg; ctx.beginPath(); ctx.arc(cx,cy,95,0,7); ctx.fill();
+  // ink mass (drowned wreck)
+  ctx.fillStyle=f.void; ctx.beginPath();
+  ctx.ellipse(cx,cy+8,64,20,0,0,7); ctx.fill();
+  // tentacles
+  ctx.strokeStyle=f.void; ctx.lineCap="round";
+  for(let i=0;i<3;i++){
+    const bx=cx-34+i*34, sw=Math.sin(t*1.8+i*2)*10;
+    ctx.lineWidth=9-i; ctx.beginPath();
+    ctx.moveTo(bx,cy+4);
+    ctx.bezierCurveTo(bx-8+sw,cy-30,bx+14+sw,cy-52,bx+4+sw*1.4,cy-72-i*6);
+    ctx.stroke();
+    ctx.fillStyle=f.accent;
+    ctx.beginPath(); ctx.arc(bx+4+sw*1.4,cy-72-i*6,2.6,0,7); ctx.fill();
+  }
+  // pulsing violet claim ring
+  const r=72+8*Math.sin(t*2.2);
+  ctx.save();
+  ctx.shadowColor=f.accent; ctx.shadowBlur=14;
+  ctx.strokeStyle=f.accent; ctx.lineWidth=2.5;
+  ctx.beginPath(); ctx.ellipse(cx,cy+6,r,r*0.42,0,0,7); ctx.stroke();
+  ctx.restore();
+  // eyes
+  ctx.fillStyle=f.accent;
+  ctx.beginPath(); ctx.arc(cx-12,cy+2,2.2,0,7); ctx.arc(cx+10,cy+2,2.2,0,7); ctx.fill();
+  glyph(ctx,f);
+}
+const FACTIONS=[
+  {glyph:"\u25B2", hull:"#1F4E9C", sail:"#E8ECF2", accent:"#C9A227", stripe:true},
+  {glyph:"\u2715", hull:"#5C1A1A", sail:"#2B2B2B", accent:"#D9480F", tattered:true},
+  {glyph:"~",  body:"#2E8B7A", void:"#12181C", accent:"#9B5DE5"}
+];
+const ctxs=[0,1,2].map(i=>document.getElementById("c"+i).getContext("2d"));
+function frame(now){
+  const t=now/1000;
+  ship(ctxs[0],420,230,FACTIONS[0],t);
+  ship(ctxs[1],420,230,FACTIONS[1],t);
+  choir(ctxs[2],420,230,FACTIONS[2],t);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

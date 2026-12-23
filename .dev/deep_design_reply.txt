@@ -1,0 +1,357 @@
+﻿THEY DROWN — DESIGN ROUND: ZONES / ECONOMY / CRAFTING / AI / FEEL
+1. ZONE LAYOUT
+
+Define tiers by distance from nearest corner (home faction port), 
+d =
+min(dist to 3 corners)
+. Map R=7800, corners at roughly 
+(-680
+0, -3800)
+, 
+(6800,
+-3800)
+, 
+(0, 780d = min(dist to 3 corners). Map R=7800, corners at roughly (-6800, -3800), (6800, -3800), (0, 7800) (rounded triangle). Let 
+D_MAX
+ ≈ 10400 (farthest point, center of map, from any corner).
+
+Tier	Name	
+d
+ range	% of map	PvE lvl	Wander speed	AggD_MAX ≈ 10400 (farthest point, center of map, from any corner).
+
+Tier	Name	d range	% of map	PvE lvl	Wander speed	Aggro rule	Loot value ×	Weather bias
+0	Safe Port	
+d < 900
+ (includes SAFE_R=520 + 380m buffer)	~8%	none	—	Never aggro,		d < 900 (includes SAFE_R=520 + 380m buffer)	~8%	none	—	Never aggro, cannot be damaged (PvP off)	—	CALM 70 / BREEZE 30
+1	First Waters	
+900
+≤ d < 2600
+	~18%	1–8				900 ≤ d < 2600	~18%	1–8	3–5 m/s	Retaliate only (never attacks first)	1.0×	CALM 40 / BREEZE 45 / GALE 15
+2	Mid Waters	
+2600 ≤ d
+< 5200
+	~28%	8–16				2600 ≤ d < 5200	~28%	8–16	4–6 m/s	Attack if player is within 300m AND carries loot (30% chance to engage, rolled every 5s)	2.2×	BREEZE 30 / GALE 50 / TEMPEST 20
+3	Deep Waters	
+5200 ≤ d <
+7800
+	~26%	16–24	5–7 m/s	Attack on sight if within 450m; flees if outnumbered 2:1	4.5×	5200 ≤ d < 7800	~26%	16–24	5–7 m/s	Attack on sight if within 450m; flees if outnumbered 2:1	4.5×	GALE 40 / TEMPEST 60
+4	The Maw (center)	
+d ≥ 7800
+	~20%	24–30	6–8 m/s	Always aggro, hunter-pack (3-ship wolfpack)		d ≥ 7800	~20%	24–30	6–8 m/s	Always aggro, hunter-pack (3-ship wolfpack)	9.0×	TEMPEST 80 / GALE 20
+
+Notes:
+
+PvP flag rule: tier 0 = PvP off, tier 1+ = PvP on. Show a HUD badge "SAFE" (green) or "HOSTILE" (red) on entering/exiting tier 0.
+
+PvE level = spawn ship tier; each PvE ship has 
+level = base +
+floor(d/400
+)
+ clamped to tier range. Player sees level over name tag.
+
+Aggro as tier increases — tier 1 = passive, tier 2 = conditional, tier 3+ = aggressive. This is your Dark Orbitlevel = base + floor(d/400) clamped to tier range. Player sees level over name tag.
+
+Aggro as tier increases — tier 1 = passive, tier 2 = conditional, tier 3+ = aggressive. This is your Dark Orbit "zones get meaner" curve.
+
+PvE spawn density per tier: tier 1 = 2–3 ships per 1000² m, tier 2 = 4–6, tier 3 = 5–8, tier 4 = 6–10. Cap total per chunk (256m) at 4.
+
+Starter islands: 3 corners, safe arc = 
+SAFE_R = 520
+, plus a ring of 6–SAFE_R = 520, plus a ring of 6–10 trade ports per tier distributed procedurally along concentric arcs — see §2.
+
+2. ECONOMY
+2.1 Trade Goods (8 items)
+Good	Base buy (home)	Base sell (home)	Origin tier	Notes
+Rum	40	30	0	staple, low margin
+Powder	80	60	0	crafting material (T2)
+Timber	60			45	0	crafting material (T2)
+Spice	220	180	1	mid-tier crop
+Silk	480	380	2	deep import
+Pearl	900	750	3	deep, heavy risk
+Rel				ic	1800	1500	4	Maw-only, highest value
+Cursed Chest	4500	4000	4	special, Abyssal faction
+2.2 Price multiplier formula
+
+Distance-from-home drives the sell multiplier (the core risk/reward):
+
+text
+Copy
+Download
+sellMult(d) = 1.0 + (d / 9000) * 3.2        // d=900 → 1.32×, d=7800 → 3.77×, d=10000 → 4.55×
+buyMult(d)  = 1.0 + (d / 9000) * 0.4        // buy costs rise slowly (so selling far = profit)
+
+Per-port local bias (deterministic by port seed): each port has 2 favored goods (×0.6 buy / ×1.4 sell) and 1 disfavored (×1.5 buy / ×0.7 sell). This makes trade routes emergent without any scripted quests.
+
+Player profit example (Spice, origin tier 1):
+
+Buy at home port: 220 × 1.0 = 220
+
+Sell at tier 3 port (d=6500): 220 × 0.75 (base sell ratio) × 3.32 (sellMult) = 548 → 2.5× margin
+
+2.3 Loot from sunk PvE
+
+Each PvE ship drops a loot table rolled by tier:
+
+Tier 1: 1× rum or timber (40–80g)
+
+Tier 2: 1× spice (220) + 30% chance powder (80)
+
+Tier 3: 1× pearl (900) + 50% silk (480)
+
+Tier 4: 1× relic (1800) + 20% cursed chest (4500)
+
+Auto-collect on proximity (60m), hold cap = sloop base 10 units, upgraded via crafting. Overage slows ship (per earlier M2 spec). Loot is only banked at any friendly port (not just home) — this makes the trade-route loop self-reinforcing.
+
+2.4 Small Trade Ports — Placement
+
+Add 30 small ports, one every ~1400m of map radius in a procedural ring: for each corner, generate 10 ports at 
+d = [900
+, 1400, 1900, 240
+0, 3000, 3600, 440
+0, 5200, 6200, 720
+0]
+ + angular jitter ±25°. Plus 5 ports scattered near the center for tier 4.
+
+Port types (deterministic fromd = [900, 1400, 1900, 2400, 3000, 3600, 4400, 5200, 6200, 7200] + angular jitter ±25°. Plus 5 ports scattered near the center for tier 4.
+
+Port types (deterministic from seed):
+
+Outpost (tier 1): buys tier-0/1 goods, sells powder/timber, craft T1 parts
+
+Trading Post (tier 2): buys tier-0/1/2, sells mid goods
+
+Deep Haven (tier 3): buys all, sells silk/pearl
+
+Maw Gate (tier 4): buys relics only, sells nothing — pure sell point
+
+Port interaction model — WS messages, not REST. Server already runs WS at 15Hz; adding 3 message types is trivial and keeps the auth/session chain unbroken:
+
+port
+.open
+ (client.open (client → server): when ship enters port radius (60m), server responds with 
+port.inventory
+ (what it buys/sells + prices).
+
+port
+.trade
+ (client → server): 
+{goodId,
+qty, direction: 'buy'|'sell'port.inventory (what it buys/sells + prices).
+
+port.trade (client → server): {goodId, qty, direction: 'buy'|'sell'} — server validates hold space, gold, price; responds 
+trade
+.ok
+ / 
+trade.f
+ail
+ + updated balances. Atomic, authoritative.
+
+REST only for out-of-game: website login, leaderboard, inventorytrade.ok / trade.fail + updated balances. Atomic, authoritative.
+
+REST only for out-of-game: website login, leaderboard, inventory history.
+
+Why WS over REST: trade happens under fire. A REST round-trip (TCP + TLS + HTTP overhead) at 3000 CCU = noticeable lag on a hot path. WS is already open; a 
+port
+.trade
+ is ~40 bytes and <50ms round-trip.
+
+3. CRAFTING + EVOLUTION
+3.1 Ship tiers (3 total — fits one weekend)port.trade is ~40 bytes and <50ms round-trip.
+
+3. CRAFTING + EVOLUTION
+3.1 Ship tiers (3 total — fits one weekend)
+Tier	Name	Hull HP	Speed cap	Cannons/side	Hold	Unlock
+1	Sloop (start)	100	14 m/s	1	10	—
+2	Brigantine	180				17 m/s	2	22	Player lvl 10 + T2 parts
+3	Frigate	320	20 m/s	3	40	Player lvl 22 + T3 parts
+3.2 Parts needed
+
+Each upgrade needs 3 parts + gold fee:
+
+Part	Source	Recipe (in main port workshop)
+Reinforced Hull	drop from tier 2 PvE (30%) / buy at Trading Post 600g	4 Timber + 2 Powder + 200g
+Gun Deck	drop from tier 3 PvE (25%)	2 Silk + 1 Pearl + 400g
+Copper Sheathing	drop from tier 3 PvE (20%) / buy at Deep Haven 150	0g	1 Pearl + 1 Relic + 800g
+
+Sloop → Brigantine: 1 Hull + 1 Gun Deck + 1 Copper + 500g + lvl 10
+Brigantine → Frigate: 2 Hull + 2 Gun Deck + 2 Copper + 2000g + lvl 22
+
+3.3 Where crafting happens
+
+Main port only (the 3 corner faction ports). Small trade ports are for buying/selling, not crafting. This gives the main port a reason to exist and forces a "return home" rhythm — which matches the expedition loop from the earlier spec.
+
+3.4 XP / Level
+
+XP earned from: PvE kills (10 × level), loot collected (0.1 × loot value), first-time discoveries of ports (50 XP), trade profit (0.05 × gold profit).
+
+Level curve: 
+xp
+ToNext(
+level) = 100 * level^1.4
+ → lvl 10 at ~5,000 XP, lvl 22 at ~25,000 XP. A focusedxpToNext(level) = 100 * level^1.4 → lvl 10 at ~5,000 XP, lvl 22 at ~25,000 XP. A focused 3-hour session to lvl 10; 15–20 hours to lvl 22. (Tune down if players complain.)
+
+XP does not gate PvE tier access — only crafting. A lvl 5 sloop can sail into tier 4 and die; that's the design.
+
+4. PASSIVE AI SPEC
+4.1 Wander behavior (tier 1 mandatory, tier 2+ inherits but adds aggro)
+
+**State machine: 
+W
+ANDER
+ → 
+ALERT
+ →State machine: WANDER → ALERT → AGGRO → FLEE (if damaged below 30%)
+
+WANDER:
+
+4-waypoint patrol loop per ship, waypoints = random points within 500m of the ship's spawn chunk, each moved to after reaching or 20s timeout.
+
+Speed = tier wander speed (3–5 m/s tier 1, 6–8 tier 4).
+
+Simple cohesion: if 2 same-faction ships are within 400m, share next waypoint (mild flocking, not Boids). Prevents "ant line" and "scattered dust" look.
+
+Waypoint arrival = 8m radius, then pick next (rotate through 4).
+
+No aggro check in this state for tier 1. For tier 2+, aggro check runs every 5s (see §1 table).
+
+ALERT (tier 2+ only):
+
+Triggered by 
+player within
+300m AND player.hasLoot
+ (tier 2) or 
+player within 450m
+ (tier 3+).
+
+Ship turns to face player, holdsplayer within 300m AND player.hasLoot (tier 2) or player within 450m (tier 3+).
+
+Ship turns to face player, holds fire 3s (telegraph — players can break line).
+
+After 3s if player still in range: → 
+AGGRO
+.
+
+AGGRO: standard chase+fire (already in your threat system).AGGRO.
+
+AGGRO: standard chase+fire (already in your threat system).
+
+FLEE: if HP < 30%, sail away from player at full speed toward nearest friendly port. Not for tier 4.
+
+Critical: "bot/ally must not sit at spawn" — the 4-waypoint loop with 500m radius and 20s timeout means every ship is always moving. Cap wander to the ship's own tier — a tier-1 ship never wanders into tier 3. Also: respawn PvE 600m away from any player to prevent spawn-camping.
+
+4.2 Right-click inspect payload
+
+Right-click a ship in world → server sends 
+inspect.target
+ with:
+
+js
+Copy
+Download
+{
+  entityId, name, faction, level, tier,
+  hp, hpMax,                // visible if player has lineinspect.target with:
+
+js
+Copy
+Download
+{
+  entityId, name, faction, level, tier,
+  hp, hpMax,                // visible if player has line of sight
+  hull,                     // "Sloop" | "Brigantine" | "Frigate"
+  cargoEstimate,            // "Empty" | "Light" | "Loaded" (based on loot hold, NOT exact)
+  attitude,                 // "Passive" | "Wary" | "Hostile"  (tier-driven)
+  bounty,                   // null or gold amount if hostile to player's faction
+}
+
+No exact HP or inventory — estimate only. This keeps PvP informational, not cheating. Right-click does NOT fire the cannon — rebind fire to left-click only, or require a modifier (Ctrl+left-click). Your current "crosshair side picks cannon, left-click fires" is fine; right-click should never fire.
+
+4.3 When they become aggressive
+
+Tier 1: never first. Only retaliate if damaged by the player.
+
+Tier 2: conditional. Player within 300m AND player has loot AND 30% per-5s roll (so aggro isn't instant — you have ~15s to leave the area before they commit).
+
+Tier 3: on sight within 450m.
+
+Tier 4: always, wolfpack of 3 ships spawn together and coordinate focus fire.
+
+What they drop (per §2.3): loot table by tier, auto-collect at 60m, gold value shown as pickup.
+
+Friendly ships (same faction as player) at tier 1: passive, assist if player is attacked (tier 1 and 2 only — tier 3+ friendlies flee if player is outnumbered). This gives a "first area is safe-ish" feel.
+
+5. GAME FEEL QC — Your Bugfix List + Additions
+Your list, reviewed
+Bugfix	QC verdict
+Water perf cut (plane segments + pixel ratio)	✅ Do it. Also: drop pixel ratio to 1.0 on all devices (not just low-end — a top-down game at 2× DPR wastes 4× fill rate for zero visible benefit). Reduce plane to 128×128 segments max, use LOD: 64×64 beyond 300m. Consider half-res water render target + upscale if still slow. Also disable 
+renderer
+.shadowMap.
+autoUpdate
+ and only update every 3rd frame — shadow map is the #1 fill-rate eater on a top-down ocean scene.
+Name tags over ships	✅renderer.shadowMap.autoUpdate and only update every 3rd frame — shadow map is the #1 fill-rate eater on a top-down ocean scene.
+Name tags over ships	✅ Yes, but: fade out beyond 600m, show only friendly + inspected + aggressive (not every ship — 3000-player scene with all name tags = unreadable). Use font size 12px, outline via strokeText, no shadow blur (costs fill rate). Hide name tag when ship is occluded by island (raycast — or cheaper: only show if ship is in the camera frustum AND not behind a chunk island AABB).
+Right-click inspect	✅ But also: add hover highlight (1px outline) at 3m cursor distance — players need to know what's inspectable before clicking. No inspect in safe zone tier 0 for other players (anti-scouting: PvP is off, so give no intel).
+	PvE wander + passive	✅ But also: add "patrol" indicator — a thin line connecting the 4 waypoints drawn on the water for 1s after inspection. Players read "this is a patrol route, I know where it goes" — huge feel upgrade for zero cost.
+Safe-zone no-aggro	✅ But also: tier 0 boundary ring visible on the water (thin pulsing green circle at SAFE_R=520) + HUD badge "SAFE" / "HOSTILE" in the corner. Players must feel the boundary, not read it in a tooltip. Add a crossing sound + screen tint (0.3s green flash on entering safe, red flash on leaving). This is the single biggest feel upgrade for the safe-zone rule.
+Additions I'd make for "feels real"
+
+A. Ship wake + bow spray (HUGE for feel). Every moving ship should draw a V-wake (two diverging lines, alpha 0.4, 0.5s decay) and bow spray particles when speed > 60% cap. This is the thing that makes a boat game feel like a boat game. ~50 particles per ship, cheap. Do this before any visual polish.
+
+B. Camera lead-in. When player is moving fast, offset camera 20% ahead of velocity vector (lerp, 0.3s settle). Currently camera is dead-centered → feels stiff. This one-line change is the single biggest "feels real" upgrade for the player's ship.
+
+C. Hit feedback on being hit. Screen edge flash red (0.2s), camera shake (2px amplitude, 0.15s decay), damage number floating above ship. Players need to feel every hit; right now they don't.
+
+D. Skybox / horizon gradient. Top-down view still shows horizon at low pitch — a 2-stop sky gradient (#87CEEB zenith → 
+#FF
+E0B2
+ horizon) with 1 cloud layer (2D noise, scrolls slowly) makes the world feel like a world, not a blue plane. Three.js#FFE0B2 horizon) with 1 cloud layer (2D noise, scrolls slowly) makes the world feel like a world, not a blue plane. Three.js sky shader is ~30 lines.
+
+E. Sound. Even a few procedural WebAudio blips: cannon fire (noise burst + lowpass), hit (thud), pickup (bell), sail-in-wind (filtered noise tied to sail level), ambient ocean (looping pink noise). No sound = no feel, full stop. Use a single 
+Audio
+Context
+ with 5 pooled buffers; no lib needed.
+
+F. Sun glint direction. Your water shader has sun glint, but if the sun direction isn't visibly aligned with a light source inAudioContext with 5 pooled buffers; no lib needed.
+
+F. Sun glint direction. Your water shader has sun glint, but if the sun direction isn't visibly aligned with a light source in the sky shader and ship shadow direction, players will feel "off" without knowing why. Match 
+sunDir
+ across water shader, sky shader, ship shadows, and directional light. One constant.
+
+G. "Zone reveal" mapsunDir across water shader, sky shader, ship shadows, and directional light. One constant.
+
+G. "Zone reveal" map overlay. Press M → translucent minimap overlay showing the 5 tiers as colored rings (green safe, yellow first, orange mid, red deep, purple maw) + your position. This is the Dark Orbit vibe — players see the shape of danger. Even at 30% opacity it transforms the game from "empty ocean" to "world with geography."
+
+H. Upgrade feedback. On purchase: brief 1s golden particle burst around ship, ship model crossfades from sloop to brigantine (scale-up + material flash), HUD shows "Sloop → Brigantine!" text. Crafting needs a moment, not a silent swap.
+
+Priority order (if you only do 5)
+
+Ship wake + bow spray (A) — highest feel/cost ratio
+
+Camera lead-in (B) — one line, huge diff
+
+Hit feedback (C) — combat feels dead without it
+
+Safe-zone ring + HUD badge + crossing flash (E in your list) — the rule you built must be felt
+
+Sound (E) — even 5 procedural blips
+
+Everything else is polish. These 5 are baseline "feels like a game", not optional.
+
+Summary Table — What To Implement This Weekend
+#	Task	Effort	Feel impact
+1	5-tier zone table + aggro logic	3h	High
+2	8 trade goods + price formula + 30 ports	4h	High
+3	2 ship upgrades + 3 parts + workshop UI		5h	Medium
+4	Passive AI: 4-waypoint wander + inspect payload	3h	High
+5	Water perf (DPR=1, 128×128, shadow every 3 frames)	1h	Medium (fixes lag)
+6	Wake + bow spray	2h	Highest
+7	Camera lead-in	15min	High
+8	Hit feedback (flash/shake/damage number)	1h	High
+9	Safe-zone ring + HUD badge + crossing flash	1h	High
+10	Procedural sound (5 blips)	2h	High
+11	Minimap overlay (M key)	1.5h	Medium
+12	Sky		 gradient + sun direction match	1h	Medium
+
+~25h total. Fits one weekend if you skip sleep. Ship items 1, 4, 6, 7, 8 first — those alone move "looks like garbage" → "feels like a game."
+
+Final QC sign-off on your bugfix list: PASS, with the additions in §5. The single most important line in this whole document: camera lead-in (B) is 15 minutes of work and will do more for "feels real" than anything else you ship this weekend. Do it first.

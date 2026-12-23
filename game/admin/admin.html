@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>They Drown — Admin / Support</title>
+<style>
+  body{margin:0;background:#0a1420;color:#dfe8f2;font-family:'Segoe UI',system-ui,sans-serif;padding:26px}
+  h1{font-size:20px;letter-spacing:2px}
+  .sub{opacity:.7;font-size:12px;margin-bottom:18px}
+  .row{display:flex;gap:8px;margin-bottom:16px;align-items:center}
+  input,button,select{background:#122232;border:1px solid #ffffff2a;color:#fff;border-radius:6px;padding:7px 10px;font-size:13px}
+  button{cursor:pointer}
+  button.gold{background:#c9a227;color:#161616;border:none;font-weight:700}
+  table{border-collapse:collapse;width:100%;font-size:13px}
+  th,td{border:1px solid #ffffff1c;padding:6px 9px;text-align:left}
+  th{background:#122232}
+  td input{width:64px}
+  .ok{color:#7ee08a}.err{color:#ff8a8a}
+  .badge{background:#c9a227;color:#161616;border-radius:8px;padding:1px 7px;font-size:11px;font-weight:700}
+  h2{font-size:15px;margin:26px 0 8px}
+</style>
+</head>
+<body>
+<h1>⚙ THEY DROWN — ADMIN / SUPPORT</h1>
+<div class="sub">player management · inventory access · privileges. API: /api/*</div>
+
+<div class="row" id="loginRow">
+  <input id="tok" type="password" placeholder="admin token" size="24">
+  <button class="gold" id="loginBtn">Login</button>
+  <span id="loginMsg"></span>
+</div>
+
+<div id="panel" style="display:none">
+  <div class="row"><button id="refresh">↻ Refresh players</button>
+    <span id="pmsg"></span></div>
+  <table id="ptab">
+    <thead><tr><th>Name</th><th>Faction</th><th>Level</th><th>XP</th><th>Loot</th><th>Admin</th><th>Set level</th><th>Set loot</th><th>Privilege</th><th></th></tr></thead>
+    <tbody></tbody>
+  </table>
+
+  <h2>Inventory access</h2>
+  <div class="row">
+    <input id="invName" placeholder="player name">
+    <button id="invLoad">Load</button>
+    <input id="invItem" placeholder="item" value="gold">
+    <input id="invQty" type="number" placeholder="qty" value="0">
+    <button id="invSet">Set qty</button>
+    <span id="invMsg"></span>
+  </div>
+  <div id="invList" class="sub"></div>
+</div>
+
+<script>
+const FN = ['Crown', 'Company', 'Choir'];
+let token = localStorage.getItem('td_admin') || '';
+const $ = (id) => document.getElementById(id);
+async function api(path, body) {
+  const r = await fetch(path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json', 'x-admin': token },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return r.json();
+}
+async function login() {
+  const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: $('tok').value }) });
+  const j = await r.json();
+  if (j.ok) { token = j.token; localStorage.setItem('td_admin', token); $('loginMsg').textContent = ''; open(); }
+  else $('loginMsg').innerHTML = '<span class="err">wrong token</span>';
+}
+function open() {
+  $('panel').style.display = 'block';
+  refresh();
+}
+async function refresh() {
+  const j = await api('/api/players');
+  if (!j.ok) { $('pmsg').innerHTML = '<span class="err">unauthorized</span>'; return; }
+  const tb = document.querySelector('#ptab tbody');
+  tb.innerHTML = '';
+  for (const p of j.players) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${p.name}</td><td>${FN[p.faction] || '?'}</td><td>${p.level}</td><td>${p.xp}</td><td>${p.loot}</td>
+      <td>${p.admin ? '<span class="badge">ADMIN</span>' : ''}</td>
+      <td><input type="number" id="lv_${p.name}" value="${p.level}"></td>
+      <td><input type="number" id="lt_${p.name}" value="${p.loot}"></td>
+      <td><button data-a="${p.name}" data-v="${p.admin ? 0 : 1}">${p.admin ? 'revoke admin' : 'grant admin'}</button></td>
+      <td><button data-save="${p.name}" class="gold">save</button></td>`;
+    tb.appendChild(tr);
+  }
+  tb.querySelectorAll('[data-save]').forEach((b) => b.onclick = async () => {
+    const n = b.dataset.save;
+    await api('/api/player', { name: n, level: +$('lv_' + n).value, loot: +$('lt_' + n).value });
+    refresh();
+  });
+  tb.querySelectorAll('[data-a]').forEach((b) => b.onclick = async () => {
+    await api('/api/player', { name: b.dataset.a, admin: +b.dataset.v });
+    refresh();
+  });
+}
+$('loginBtn').onclick = login;
+$('refresh').onclick = refresh;
+$('invLoad').onclick = async () => {
+  const j = await api('/api/inventory/' + encodeURIComponent($('invName').value));
+  $('invMsg').innerHTML = j.ok ? '' : '<span class="err">failed</span>';
+  $('invList').textContent = j.items && j.items.length ? j.items.map((i) => i.item + ' ×' + i.qty).join(' · ') : '(empty)';
+};
+$('invSet').onclick = async () => {
+  await api('/api/inventory', { name: $('invName').value, item: $('invItem').value, qty: +$('invQty').value });
+  $('invMsg').innerHTML = '<span class="ok">saved</span>';
+};
+if (token) open();
+</script>
+</body>
+</html>

@@ -1,0 +1,494 @@
+﻿M1 IS READY FOR REVIEW — 'They Drown' boat game (your spec, milestone 1: loop skeleton).
+
+DEVIATIONS FROM YOUR SPEC (reporting as instructed):
+1. Files live at the project root (index.html, css/, js/) instead of a they-drown/ subfolder — the project folder IS the game folder.
+2. states/ folder deferred to M2: PORT + EXPEDITION states are inline in main.js for now (state machine shape {enter,update,render,exit} already follows your spec).
+3. HUD for M1 is drawn by render.js (hud.js arrives in M2 per your build order).
+4. Extra: ESC during expedition returns to port (small QoL addition).
+
+REVIEW CRITERIA (yours): ship handles (accelerates, turns, drifts a bit), camera smooth, depth tier word changes as you sail.
+
+Check the code below for correctness bugs, then tell me: PASS, or list concrete fixes. Keep it focused.
+
+FILE TREE:
+  index.html
+  css/style.css
+  js/math.js, js/input.js, js/world.js, js/ship.js, js/render.js, js/main.js
+
+
+===== FILE: index.html =====
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>They Drown</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<canvas id="game"></canvas>
+<script src="js/math.js"></script>
+<script src="js/input.js"></script>
+<script src="js/world.js"></script>
+<script src="js/ship.js"></script>
+<script src="js/render.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
+
+
+===== FILE: css\style.css =====
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #06121f;
+}
+canvas {
+  display: block;
+}
+
+
+===== FILE: js\math.js =====
+// math.js â€” small vector/number helpers + seeded RNG. No dependencies.
+
+const TAU = Math.PI * 2;
+
+function v(x, y) { return { x: x, y: y }; }
+function vadd(a, b) { return { x: a.x + b.x, y: a.y + b.y }; }
+function vsub(a, b) { return { x: a.x - b.x, y: a.y - b.y }; }
+function vmul(a, s) { return { x: a.x * s, y: a.y * s }; }
+function vlen(a) { return Math.hypot(a.x, a.y); }
+function vdist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+function vnorm(a) { const l = vlen(a) || 1; return { x: a.x / l, y: a.y / l }; }
+function vdot(a, b) { return a.x * b.x + a.y * b.y; }
+function clamp(x, lo, hi) { return x < lo ? lo : (x > hi ? hi : x); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+// Framerate-independent smoothing: pass damp(rate, dt) as lerp's t.
+function damp(rate, dt) { return 1 - Math.exp(-rate * dt); }
+
+// Deterministic seeded RNG (mulberry32). One stream per run; seed resets
+// per run so spawn behaviour is reproducible when needed.
+function makeRng(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Stable 2D hash -> [0,1). Used for water speckles that must not flicker.
+function hash2(x, y) {
+  let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+
+===== FILE: js\input.js =====
+// input.js â€” keyboard state. Uses e.code so key layout doesn't matter.
+
+const Input = {
+  keys: Object.create(null),    // held keys
+  pressed: Object.create(null), // edge-triggered keys, cleared every frame
+
+  init() {
+    const self = this;
+    window.addEventListener("keydown", function (e) {
+      if (!self.keys[e.code]) self.pressed[e.code] = true;
+      self.keys[e.code] = true;
+      // Stop the page scrolling out from under the game.
+      if (e.code === "ArrowUp" || e.code === "ArrowDown" ||
+          e.code === "ArrowLeft" || e.code === "ArrowRight" ||
+          e.code === "Space") {
+        e.preventDefault();
+      }
+    });
+    window.addEventListener("keyup", function (e) { self.keys[e.code] = false; });
+    // Lost focus -> release everything (no stuck keys).
+    window.addEventListener("blur", function () {
+      self.keys = Object.create(null);
+    });
+  },
+
+  down(code) { return !!this.keys[code]; },
+  hit(code) { return !!this.pressed[code]; },
+  endFrame() { this.pressed = Object.create(null); },
+
+  // Sail: +1 hoist (W/Up), -1 ease/brake (S/Down).
+  throttle() {
+    let t = 0;
+    if (this.down("KeyW") || this.down("ArrowUp")) t += 1;
+    if (this.down("KeyS") || this.down("ArrowDown")) t -= 1;
+    return t;
+  },
+
+  // Rudder: +1 right (D/Right), -1 left (A/Left).
+  rudder() {
+    let r = 0;
+    if (this.down("KeyD") || this.down("ArrowRight")) r += 1;
+    if (this.down("KeyA") || this.down("ArrowLeft")) r -= 1;
+    return r;
+  },
+};
+
+
+===== FILE: js\world.js =====
+// world.js â€” map shape, home port, depth tiers.
+
+const World = {
+  R: 2400,          // half-size of the square ocean (world units ~ px)
+  PORT_MARGIN: 220, // keep Port Mercy inside the map edge
+
+  home() { return v(-this.R + this.PORT_MARGIN, 0); },
+
+  bounds() {
+    return { minX: -this.R, maxX: this.R, minY: -this.R, maxY: this.R };
+  },
+
+  // Distance from Port Mercy, normalized by map radius.
+  depth01(pos) { return vdist(pos, this.home()) / this.R; },
+
+  // 0 = Shallows, 1 = Mid, 2 = Deep.
+  depthTier(pos) { return clamp(Math.floor(3 * this.depth01(pos)), 0, 2); },
+
+  tierName(tier) { return ["Shallows", "Mid", "Deep"][tier] || "Deep"; },
+};
+
+
+===== FILE: js\ship.js =====
+// ship.js â€” player sloop: state + physics. Sprite-less; render.js draws it.
+
+const Ship = {
+  // Tuning (M1 baseline; M4 does the balance pass).
+  THRUST: 240,     // forward accel at full sail (u/s^2) -> top speed ~300
+  BRAKE: 260,      // extra decel when easing sail (S)
+  DRAG_FWD: 0.8,   // forward drag rate (exp decay per second)
+  DRAG_LAT: 2.6,   // lateral drag â€” kills sideways slide, keeps drift feel
+  TURN: 1.5,       // rad/s at full speed factor
+  SAIL_RATE: 0.9,  // sail hoist/ease per second
+  RADIUS: 18,      // collision radius
+
+  create() {
+    const home = World.home();
+    return {
+      pos: v(home.x + 140, home.y),
+      vel: v(0, 0),
+      heading: 0,      // 0 = facing east, away from port into the map
+      sail: 0,         // 0..1
+      radius: this.RADIUS,
+    };
+  },
+
+  speed(ship) { return vlen(ship.vel); },
+
+  update(ship, dt, input) {
+    // --- Sail control ---
+    const th = input.throttle();
+    ship.sail = clamp(ship.sail + th * this.SAIL_RATE * dt, 0, 1);
+    if (th < 0) {
+      // Easing sail also brakes (stronger when the sail is still high).
+      const sp = vlen(ship.vel);
+      if (sp > 0) {
+        const dec = Math.min(sp, this.BRAKE * (1 - ship.sail * 0.5) * dt);
+        ship.vel = vmul(vnorm(ship.vel), sp - dec);
+      }
+    }
+
+    // --- Rudder: needs way on the ship to bite ---
+    const speed = vlen(ship.vel);
+    const speedFactor = clamp(speed / this.THRUST, 0.15, 1);
+    ship.heading += input.rudder() * this.TURN * speedFactor * dt;
+
+    // --- Thrust along heading ---
+    const dir = v(Math.cos(ship.heading), Math.sin(ship.heading));
+    ship.vel = vadd(ship.vel, vmul(dir, ship.sail * this.THRUST * dt));
+
+    // --- Decompose velocity: keep forward, damp lateral harder -> slight drift ---
+    const fwd = vdot(ship.vel, dir);
+    const lat = vsub(ship.vel, vmul(dir, fwd));
+    const fwdKeep = Math.exp(-this.DRAG_FWD * dt);
+    const latKeep = Math.exp(-this.DRAG_LAT * dt);
+    ship.vel = vadd(vmul(dir, fwd * fwdKeep), vmul(lat, latKeep));
+
+    ship.pos = vadd(ship.pos, vmul(ship.vel, dt));
+
+    // --- Map edges: clamp and kill outward velocity ---
+    const b = World.bounds();
+    const m = ship.radius;
+    if (ship.pos.x < b.minX + m) { ship.pos.x = b.minX + m; if (ship.vel.x < 0) ship.vel.x = 0; }
+    if (ship.pos.x > b.maxX - m) { ship.pos.x = b.maxX - m; if (ship.vel.x > 0) ship.vel.x = 0; }
+    if (ship.pos.y < b.minY + m) { ship.pos.y = b.minY + m; if (ship.vel.y < 0) ship.vel.y = 0; }
+    if (ship.pos.y > b.maxY - m) { ship.pos.y = b.maxY - m; if (ship.vel.y > 0) ship.vel.y = 0; }
+  },
+};
+
+
+===== FILE: js\render.js =====
+// render.js â€” all drawing is canvas primitives. No assets, no libs.
+
+const Render = {
+
+  // Ocean: flat base colour + stable speckles (hash grid, parallax with cam).
+  water(ctx, cam, w, h) {
+    ctx.fillStyle = "#0b2740";
+    ctx.fillRect(0, 0, w, h);
+
+    const cell = 90;
+    const x0 = Math.floor(cam.x / cell) - 1;
+    const x1 = Math.floor((cam.x + w) / cell) + 1;
+    const y0 = Math.floor(cam.y / cell) - 1;
+    const y1 = Math.floor((cam.y + h) / cell) + 1;
+    ctx.fillStyle = "rgba(255,255,255,0.055)";
+    for (let gy = y0; gy <= y1; gy++) {
+      for (let gx = x0; gx <= x1; gx++) {
+        const r1 = hash2(gx, gy);
+        const r2 = hash2(gx + 1013, gy - 727);
+        const px = gx * cell + r1 * cell - cam.x;
+        const py = gy * cell + r2 * cell - cam.y;
+        const s = 1 + r1 * 2;
+        ctx.fillRect(px, py, s, s);
+      }
+    }
+  },
+
+  // Faint rectangle showing the map edge.
+  bounds(ctx) {
+    const b = World.bounds();
+    ctx.strokeStyle = "rgba(255,255,255,0.12)";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY);
+  },
+
+  // Port Mercy: dock ring + pulsing lighthouse beacon.
+  home(ctx, time) {
+    const home = World.home();
+    ctx.beginPath();
+    ctx.arc(home.x, home.y, 70, 0, TAU);
+    ctx.strokeStyle = "rgba(255,214,102,0.5)";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    const pulse = 0.6 + 0.4 * Math.sin(time * 3);
+    ctx.beginPath();
+    ctx.arc(home.x, home.y, 10 + 8 * pulse, 0, TAU);
+    ctx.fillStyle = "rgba(255,214,102," + (0.25 * pulse).toFixed(3) + ")";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(home.x, home.y, 7, 0, TAU);
+    ctx.fillStyle = "#ffd666";
+    ctx.fill();
+
+    ctx.fillStyle = "rgba(255,230,160,0.9)";
+    ctx.font = "13px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("PORT MERCY", home.x, home.y - 26);
+    ctx.textAlign = "left";
+  },
+
+  // Player sloop: hull triangle pointing along heading + sail that swells.
+  ship(ctx, ship) {
+    ctx.save();
+    ctx.translate(ship.pos.x, ship.pos.y);
+    ctx.rotate(ship.heading);
+
+    ctx.beginPath();
+    ctx.moveTo(22, 0);
+    ctx.lineTo(-14, 10);
+    ctx.lineTo(-10, 0);
+    ctx.lineTo(-14, -10);
+    ctx.closePath();
+    ctx.fillStyle = "#7a4a2b";
+    ctx.fill();
+    ctx.strokeStyle = "#3d2314";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    const swell = 5 + ship.sail * 9;
+    ctx.beginPath();
+    ctx.moveTo(2, 0);
+    ctx.lineTo(-8, swell);
+    ctx.lineTo(-2, 0);
+    ctx.closePath();
+    ctx.fillStyle = "#e8e0d0";
+    ctx.fill();
+
+    ctx.restore();
+  },
+
+  // Top-left HUD panel (M1 scope: distance, depth tier, sail, speed).
+  hud(ctx, w, h, ship) {
+    const home = World.home();
+    const dist = Math.round(vdist(ship.pos, home));
+    const tier = World.depthTier(ship.pos);
+
+    ctx.save();
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.fillRect(12, 12, 264, 84);
+    ctx.font = "14px monospace";
+    ctx.fillStyle = "#dfe8f0";
+    ctx.fillText("Port Mercy: " + dist + " u", 24, 34);
+    ctx.fillText("Depth: " + World.tierName(tier), 24, 54);
+    ctx.fillText("Sail: " + Math.round(ship.sail * 100) + "%   Speed: " +
+                 Math.round(Ship.speed(ship)), 24, 74);
+
+    ctx.fillStyle = "rgba(223,232,240,0.55)";
+    ctx.font = "12px monospace";
+    ctx.fillText("W/S sail Â· A/D rudder Â· P pause Â· ESC port", 24, h - 18);
+    ctx.restore();
+  },
+};
+
+
+===== FILE: js\main.js =====
+// main.js â€” boot, game loop, state machine.
+// M1 scope: PORT stub + EXPEDITION live here; states/ files arrive in M2.
+
+const Game = {
+  canvas: null, ctx: null, dpr: 1,
+  stateName: "", expedition: null,
+  cam: v(0, 0), time: 0,
+
+  boot() {
+    this.canvas = document.getElementById("game");
+    this.ctx = this.canvas.getContext("2d");
+    Input.init();
+    this.resize();
+    window.addEventListener("resize", () => this.resize());
+    this.setState("PORT");
+
+    let last = performance.now();
+    const frame = (now) => {
+      // Clamp dt (max 50ms) so a tab-switch can't tunnel physics.
+      const dt = Math.min((now - last) / 1000, 0.05);
+      last = now;
+      this.time += dt;
+      States[this.stateName].update(dt, this);
+      this.render();
+      Input.endFrame();
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  },
+
+  resize() {
+    this.dpr = window.devicePixelRatio || 1;
+    this.canvas.width = Math.max(1, Math.floor(window.innerWidth * this.dpr));
+    this.canvas.height = Math.max(1, Math.floor(window.innerHeight * this.dpr));
+    this.canvas.style.width = window.innerWidth + "px";
+    this.canvas.style.height = window.innerHeight + "px";
+  },
+
+  setState(name) {
+    const next = States[name];
+    if (!next) throw new Error("unknown state: " + name);
+    if (this.stateName && States[this.stateName].exit) {
+      States[this.stateName].exit(this);
+    }
+    this.stateName = name;
+    if (next.enter) next.enter(this);
+  },
+
+  render() {
+    const ctx = this.ctx;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    States[this.stateName].render(ctx, window.innerWidth, window.innerHeight, this);
+  },
+};
+
+// ---------------------------------------------------------------- states
+
+const States = {
+
+  PORT: {
+    enter() {},
+
+    update(dt, g) {
+      if (Input.hit("Enter") || Input.hit("NumpadEnter")) {
+        g.setState("EXPEDITION");
+      }
+    },
+
+    render(ctx, w, h) {
+      ctx.fillStyle = "#06121f";
+      ctx.fillRect(0, 0, w, h);
+      ctx.textAlign = "center";
+
+      ctx.fillStyle = "#e8e0d0";
+      ctx.font = "bold 64px monospace";
+      ctx.fillText("THEY DROWN", w / 2, h / 2 - 80);
+
+      ctx.font = "18px monospace";
+      ctx.fillStyle = "rgba(232,224,208,0.75)";
+      ctx.fillText("Sail deep. Get paid. Try to come back.", w / 2, h / 2 - 40);
+
+      ctx.fillStyle = "#ffd666";
+      ctx.font = "20px monospace";
+      ctx.fillText("Press ENTER to cast off", w / 2, h / 2 + 30);
+
+      ctx.fillStyle = "rgba(223,232,240,0.55)";
+      ctx.font = "14px monospace";
+      ctx.fillText("W/S â€” sail      A/D â€” rudder      P â€” pause", w / 2, h / 2 + 70);
+
+      ctx.textAlign = "left";
+    },
+  },
+
+  EXPEDITION: {
+    enter(g) {
+      const ship = Ship.create();
+      g.expedition = { ship: ship, paused: false };
+      g.cam = v(ship.pos.x - window.innerWidth / 2,
+                ship.pos.y - window.innerHeight / 2);
+    },
+
+    update(dt, g) {
+      const ex = g.expedition;
+      if (Input.hit("KeyP")) ex.paused = !ex.paused;
+      if (Input.hit("Escape")) { g.setState("PORT"); return; }
+      if (ex.paused) return;
+
+      Ship.update(ex.ship, dt, Input);
+
+      // Smooth camera follow.
+      const tx = ex.ship.pos.x - window.innerWidth / 2;
+      const ty = ex.ship.pos.y - window.innerHeight / 2;
+      g.cam.x = lerp(g.cam.x, tx, damp(6, dt));
+      g.cam.y = lerp(g.cam.y, ty, damp(6, dt));
+    },
+
+    render(ctx, w, h, g) {
+      const ex = g.expedition;
+
+      Render.water(ctx, g.cam, w, h);
+
+      ctx.save();
+      ctx.translate(-g.cam.x, -g.cam.y);
+      Render.bounds(ctx);
+      Render.home(ctx, g.time);
+      Render.ship(ctx, ex.ship);
+      ctx.restore();
+
+      Render.hud(ctx, w, h, ex.ship);
+
+      if (ex.paused) {
+        ctx.fillStyle = "rgba(4,10,18,0.6)";
+        ctx.fillRect(0, 0, w, h);
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#e8e0d0";
+        ctx.font = "bold 36px monospace";
+        ctx.fillText("PAUSED", w / 2, h / 2);
+        ctx.font = "16px monospace";
+        ctx.fillText("P to resume Â· ESC to return to port", w / 2, h / 2 + 34);
+        ctx.textAlign = "left";
+      }
+    },
+  },
+};
+
+Game.boot();
+
