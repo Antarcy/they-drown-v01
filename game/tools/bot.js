@@ -49,7 +49,7 @@ function newWaypoint() {
     const x = HOME.x + Math.cos(a) * r, z = HOME.z + Math.sin(a) * r;
     if (inTriangle(x, z, SAFE_MARGIN) && distToHome(FACTION, x, z) >= WP_MIN) return { x, z };
   }
-  return { x: HOME.x, z: HOME.z + 900 }; // fallback: straight toward map center
+  return { x: HOME.x * 0.95, z: HOME.z * 0.95 }; // B11: fallback inside the triangle, toward map center
 }
 
 function connect() {
@@ -187,8 +187,8 @@ setInterval(() => {
 
   // patrol: cycle waypoints (retreat home when hurt, else outer band)
   if (retreating) {
-    const rx = HOME.x * 0.9, rz = HOME.z * 0.9;
-    if (dist(px, pz, rx, rz) > 120) { seek(rx, rz); return; }
+    // B12: retreat all the way home; stop once inside SAFE_R * 0.7
+    if (dist(px, pz, HOME.x, HOME.z) > MAP.SAFE_R * 0.7) { seek(HOME.x, HOME.z); return; }
     // home: circle gently inside the safe zone so we never sit still
     if (!wp || dist(px, pz, wp.x, wp.z) < WP_ARRIVE) {
       const a = Math.random() * Math.PI * 2, r = 120 + Math.random() * 280;

@@ -205,7 +205,10 @@ wss.on('connection', (ws) => {
       send(p, { t: 'init', id: p.id, name: p.name, faction: p.faction, lv: p.lv, xp: p.xp, loot: p.loot, admin: p.admin, weather: wPack() });
     } else if (!p.joined) return;
     else if (m.t === 'input') { p.th = Math.max(-1, Math.min(1, +m.th || 0)); p.ru = Math.max(-1, Math.min(1, +m.ru || 0)); }
-    else if (m.t === 'fire') tryFire(p, +m.dx || 0, +m.dz || 1, m.side);
+    else if (m.t === 'fire') {
+      // B8: reject fire messages without numeric dx/dz
+      if (typeof m.dx === 'number' && typeof m.dz === 'number' && isFinite(m.dx) && isFinite(m.dz)) tryFire(p, m.dx, m.dz, m.side);
+    }
   });
   ws.on('close', () => { players.delete(p.id); if (p.name) save(p); });
 });
@@ -240,7 +243,7 @@ function tryFire(p, dx, dz, side) {
     const a = Math.acos(Math.max(-1, Math.min(1, ((e.x - p.x) * dx + (e.z - p.z) * dz) / d)));
     if (a < 0.15) { e.aggro = true; damage(e, 6 + p.lv * 1.2, p); }
   }
-  broadcastEv({ k: 'shot', x: p.x + sx * 5, z: p.z + sz * 5, dx, dz, by: p.name }, p);
+  broadcastEv({ k: 'shot', x: p.x + sx * 5, z: p.z + sz * 5, dx, dz, side: sgn > 0 ? 's' : 'p', by: p.name }, p); // S12: side for client muzzle VFX
 }
 function damage(e, dmg, from) {
   e.hp -= dmg;
@@ -249,14 +252,17 @@ function damage(e, dmg, from) {
     if (e.ty === 'e') {
       e.dead = true;
       const g = 20 + e.lv * 15;
-      gainXp(from, 40 + e.lv * 25);
-      from.loot += g;
       broadcastEv({ k: 'sink', x: e.x, z: e.z, g });
-      send(from, { t: 'ev', e: { k: 'loot', g } });
+      if (from && from.ws) { // S2: only a live player gets XP/loot
+        gainXp(from, 40 + e.lv * 25);
+        from.loot += g;
+        send(from, { t: 'ev', e: { k: 'loot', g } });
+      }
     } else {
       // player sunk: respawn at home, lose 30% loot
       const isl = ISLANDS[e.faction];
       e.x = isl.x * 0.965; e.z = isl.z * 0.965; e.hp = 100; e.sp = 0;
+      e.vx = 0; e.vz = 0; // S5: clear leeway velocity on respawn
       e.loot = Math.round(e.loot * 0.7);
       broadcastEv({ k: 'sink', x: e.x, z: e.z });
       send(e, { t: 'ev', e: { k: 'sunk', m: 'You were sunk! Lost 30% of your loot.' } });
@@ -284,7 +290,7 @@ function pveStep(p) {
     if (inTriangle(x, z, 60) && distToHome(p.faction, x, z) > MAP.SAFE_R + 80 && !ISLANDS.some((i) => Math.hypot(i.x - x, i.z - z) < i.r + 60)) {
       const lv = Math.max(1, Math.min(30, 1 + Math.floor(distToHome(p.faction, x, z) / 700)));
       const nm = ['Wanderer', 'Corsair', 'Smuggler', 'Privateer'][Math.floor(Math.random() * 4)];
-      p.pve.push({ pve: true, ty: 'e', id: 'e' + nextId++, x, z, h: Math.random() * 6.28, sp: 0, hp: 30 + lv * 12, lv, faction: (p.faction + 1 + Math.floor(Math.random() * 2)) % 3, wob: Math.random() * 6.28, lastFire: 0, aggro: false, wpt: null, wptT: 0, n: nm });
+      p.pve.push({ pve: true, ty: 'e', id: 'e' + nextId++, x, z, h: Math.random() * 6.28, sp: 0, hp: 30 + lv * 12, lv, faction: (p.faction + 1 + Math.floor(Math.random() * 2)) % 3, wob: Math.random() * 6.28, lastFire: 0, aggro: false, wpt: null, wptT: 0, rollT: 5 + Math.random() * 5, n: nm }); // S3: init rollT
     }
   }
   for (const e of p.pve) {
@@ -324,7 +330,11 @@ function pveStep(p) {
     }
     e.x += Math.sin(e.h) * e.sp * DT;
     e.z += Math.cos(e.h) * e.sp * DT;
-    if (!inTriangle(e.x, e.z, 40)) { e.h += Math.PI; }
+    if (!inTriangle(e.x, e.z, 40)) {
+      // S15: smooth turn back toward map center instead of instant +pi flip
+      const tc = Math.atan2(-e.x, -e.z);
+      e.h += Math.max(-1.4 * DT, Math.min(1.4 * DT, angDiff(tc, e.h)));
+    }
   }
 }
 function angDiff(a, b) { let d = a - b; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; return d; }
@@ -376,7 +386,15 @@ setInterval(() => {
       if (q.id === p.id) continue;
       if (Math.hypot(q.x - p.x, q.z - p.z) < 800) ents.push({ i: q.id, x: r1(q.x), z: r1(q.z), h: r2(q.h), sp: r1(q.sp), f: q.faction, lv: q.lv, hp: Math.round(q.hp), ty: 0, n: q.name });
     }
-    for (const e of p.pve) if (Math.hypot(e.x - p.x, e.z - p.z) < 800) ents.push({ i: e.id, x: r1(e.x), z: r1(e.z), h: r2(e.h), sp: r1(e.sp), f: e.faction, lv: e.lv, hp: Math.round(e.hp), ty: 1, n: e.n });
+    // S4: include PvE from ALL players in interest range (deduped) — fixes invisible-PvE-you're-shooting desync
+    const seenPve = new Set();
+    for (const q of players.values()) {
+      for (const e of q.pve) {
+        if (seenPve.has(e.id)) continue;
+        seenPve.add(e.id);
+        if (Math.hypot(e.x - p.x, e.z - p.z) < 800) ents.push({ i: e.id, x: r1(e.x), z: r1(e.z), h: r2(e.h), sp: r1(e.sp), f: e.faction, lv: e.lv, hp: Math.round(e.hp), ty: 1, n: e.n });
+      }
+    }
     send(p, { t: 'snap', s: ents, px: r1(p.x), pz: r1(p.z), hp: Math.round(p.hp) });
   }
 }, 1000 / 15);
