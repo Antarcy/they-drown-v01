@@ -559,6 +559,10 @@ startBtn.onclick = async () => {
 function onMsg(m) {
   if (m.t === 'init') {
     myId = m.id; myFaction = m.faction; myLv = m.lv; myXp = m.xp; myLoot = m.loot; isAdmin = m.admin;
+    // M2 security (AUDIT §9.6): the admin/support link is hidden from ordinary
+    // players — shown only once the server flags this account as admin.
+    const adminEl = document.getElementById('admin');
+    if (adminEl) adminEl.style.display = isAdmin ? '' : 'none';
     setWeather(m.weather);
     document.getElementById('hName').textContent = m.name + '  ' + FACTIONS[myFaction].glyph + (isAdmin ? ' ⚙' : '');
     toast('Welcome aboard, ' + m.name + '. Home waters: ' + FACTIONS[myFaction].sea);

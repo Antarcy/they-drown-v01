@@ -25,7 +25,10 @@ has downloads disabled on Sketchfab, so drop the file in if you get it from the
 author). Without the file a procedural SoT-style sloop is used (single mast, top,
 wide square sail, bowsprit, one cannon per side).
 
-- Admin / support panel: **http://localhost:8901/admin/** (token: `DROWN-ADMIN-2026`)
+- Admin / support panel: **http://localhost:8901/admin/**. The admin token is read from
+  the `ADMIN_TOKEN` environment variable; if it is not set, the server generates a random
+  one at startup and prints it to the console (look for `admin token: …`). Set
+  `ADMIN_TOKEN` to a fixed value for a stable token.
 - Requires Node 22.5+ (uses built-in `node:sqlite`; developed on Node 26).
 - The client loads Three.js from a CDN — internet needed for the 3D view.
 

@@ -4,13 +4,18 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { MAP, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, distToHome, xpForLevel, rocks, CANNONS, effFromCos, LAYERS, layerAt, isSafe, QUESTS, SKILLS, cannonCount, DEFAULT_CANNON, GOODS, CARGO_CAP, buyPrice, sellPrice, inSanctuary, reefBlock } from '../shared/world.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const GAME = path.join(ROOT, '..');
 const PORT = process.env.PORT || 8901;
-const ADMIN_TOKEN = process.env.ADMIN_TOKEN || 'DROWN-ADMIN-2026';
+// M2 security (AUDIT §9.2): no hardcoded admin secret. Use ADMIN_TOKEN from the
+// environment; if unset, generate a cryptographically random one at startup and
+// log it (see server.listen below) so the operator can retrieve it. The previous
+// hardcoded default ('DROWN-ADMIN-2026') was readable by anyone with repo access.
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || randomBytes(24).toString('base64url');
 const DT = 1 / 15;
 
 // ---------- persistence ----------
@@ -185,11 +190,17 @@ const server = http.createServer((req, res) => {
   rs.pipe(res);
 });
 
+const MAX_BODY = 64 * 1024; // M2 security (AUDIT §9.4): cap HTTP request body size
 function readBody(req) {
   return new Promise((res) => {
     let b = '';
-    req.on('data', (c) => (b += c));
-    req.on('end', () => { try { res(JSON.parse(b || '{}')); } catch { res({}); } });
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; res(v); } };
+    req.on('data', (c) => {
+      b += c;
+      if (b.length > MAX_BODY) { finish({}); req.destroy(); } // body too large — drop it
+    });
+    req.on('end', () => { try { finish(JSON.parse(b || '{}')); } catch { finish({}); } });
   });
 }
 function authed(req) {
@@ -202,7 +213,9 @@ async function api(req, res, u) {
   if (req.method === 'POST' && p === '/api/login') {
     const b = await readBody(req);
     if (b.token !== ADMIN_TOKEN) { res.writeHead(403); return res.end(JSON.stringify({ ok: false })); }
-    const t = 'sess-' + Math.random().toString(36).slice(2);
+    // M2 security (AUDIT §9.3): cryptographically random session token — the
+    // previous Math.random() token was predictable and could be forged/guessed.
+    const t = 'sess-' + randomBytes(24).toString('base64url');
     sessions.set(t, Date.now() + 4 * 3600e3);
     return res.end(JSON.stringify({ ok: true, token: t }));
   }
@@ -248,7 +261,23 @@ async function api(req, res, u) {
 }
 
 // ---------- websocket ----------
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({
+  server,
+  path: '/ws',
+  maxPayload: 64 * 1024, // M2 security (AUDIT §9.4): reject oversized frames (ws default is 100 MiB)
+  // M2 security (AUDIT §9.4): origin check — reject cross-site WebSocket hijacking.
+  // Same-origin browser requests send an Origin matching the Host header; native
+  // tools that send no Origin are allowed through.
+  verifyClient: (info, callback) => {
+    const origin = info.origin;
+    if (!origin) return callback(true);
+    try {
+      return callback(new URL(origin).host === info.req.headers.host);
+    } catch {
+      return callback(false, 401, 'Bad origin');
+    }
+  },
+});
 wss.on('connection', (ws) => {
   const p = {
     id: nextId++, ws, name: null, faction: 0,
@@ -259,12 +288,24 @@ wss.on('connection', (ws) => {
     // economy: coins + cargo hold + docked-island index (-1 = not docked)
     coins: 200, cargo: {}, dk: -1, reefMsgAt: 0,
   };
+  // M2 security (AUDIT §9.4): per-connection rate limit. Legitimate traffic is
+  // ~15 Hz input + occasional actions (well under this); anything above is a
+  // flood, so drop the socket.
+  const RATE_WINDOW = 1000, RATE_MAX = 100;
+  let rateCount = 0, rateStart = Date.now();
   ws.on('message', (raw) => {
+    const now = Date.now();
+    if (now - rateStart > RATE_WINDOW) { rateStart = now; rateCount = 0; }
+    if (++rateCount > RATE_MAX) { ws.close(1008, 'rate limit'); return; }
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (m.t === 'join' && !p.joined) {
       p.joined = true;
       p.name = String(m.name || 'Sailor').slice(0, 16);
       p.faction = [0, 1, 2].includes(m.faction) ? m.faction : 0;
+      // M2 KNOWN GAP (AUDIT §9.1): identity is name-only — anyone can join using an
+      // existing name and inherit that account's level/loot/admin flag. A proper fix
+      // (accounts bound to a secret) is the M3 gate; do NOT expose this server
+      // publicly until then. See docs/PROGRESS.md "M3 plan".
       const old = load(p.name);
       if (old) { Object.assign(p, { faction: old.faction ?? p.faction, x: old.x, z: old.z, lv: old.lv, xp: old.xp, loot: old.loot, admin: old.admin }); }
       else {
@@ -412,6 +453,10 @@ function skillUnlocked(p, id) {
 }
 function useSkill(p, id) {
   const now = Date.now();
+  // M2 (AUDIT §9.5): skill 5 "The Deep Calls" is the Kraken-slaying reward and is
+  // intentionally unimplemented until the Kraken content lands. Respond honestly
+  // instead of silently no-op'ing (the old behaviour shipped a dead button).
+  if (id === 5) { send(p, { t: 'ev', e: { k: 'msg', m: 'The Deep Calls have not yet been awakened.' } }); return; }
   if (![2, 3, 4].includes(id)) return;
   if (!skillUnlocked(p, id)) { send(p, { t: 'ev', e: { k: 'msg', m: 'That skill is not yours yet.' } }); return; }
   const sk = SKILLS.find((s) => s.id === id);
@@ -746,4 +791,7 @@ function broadcastEv(e, except) {
   }
 }
 
-server.listen(PORT, () => console.log(`[they-drown] server on http://localhost:${PORT}  (admin token: ${ADMIN_TOKEN})`));
+server.listen(PORT, () => {
+  const src = process.env.ADMIN_TOKEN ? 'from ADMIN_TOKEN env' : 'RANDOMLY GENERATED — set the ADMIN_TOKEN env var to fix it';
+  console.log(`[they-drown] server on http://localhost:${PORT}  (admin token: ${ADMIN_TOKEN} — ${src})`);
+});

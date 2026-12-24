@@ -47,6 +47,19 @@ Last updated: 2026-12-24 (session start)
 - Note: headless SwiftShader has no WebGPU, so verification shots show the Gerstner fallback water; FFT water (untouched per D-004) renders on real GPUs.
 - Known follow-up (not blocking): the home-port terrain lathe reads low-poly/faceted at this vantage — candidate for the island baker pass (M5) or an M1 polish bump on lathe tessellation + normal smoothing.
 
+### 2026-12-24 (night) — M2 security pass (AUDIT §9)
+Fixed the AUDIT.md §9 holes; verified with `.dev/m2-security-test.mjs` (7/7 pass) against a live server:
+- **Admin token** no longer hardcoded `DROWN-ADMIN-2026`. Read from `ADMIN_TOKEN` env; if unset, a random 24-byte token is generated at boot and printed to the console (listen log says whether it came from env or was generated). Old token now returns 403.
+- **Session tokens** are `crypto.randomBytes(24)` base64url (`sess-…`, 37 chars), not `Math.random`.
+- **HTTP body cap** 64 KB in `readBody` (oversized body → dropped).
+- **WebSocket `maxPayload`** 64 KB (ws default is 100 MiB) + **origin check** via `verifyClient` (cross-origin → 401; same-origin and no-origin/native tools allowed).
+- **Per-connection rate limit** 100 msg/s window; flood → socket closed (1008). Legit traffic is ~15 Hz input, well under.
+- **Skill 5 "The Deep Calls"** now responds honestly ("not yet awakened") instead of silently no-op'ing; kept as the Kraken reward hook (Kraken content still to come — not invented here).
+- **Admin/support link** hidden from ordinary players (`index.html` `display:none` + shown only when the server flags `init.admin`).
+- **Identity takeover** (name-only join inherits level/loot/admin) is a KNOWN GAP, documented at the join handler — real accounts bound to a secret are the **M3 gate**; server must not be exposed publicly until then.
+- README admin-token docs updated.
+
 ## Next step
-1. M2 prep: security fixes from AUDIT.md §9 (identity, admin token, sessions, rate limits, skill 5, admin link).
+1. **M3 gate: real accounts** (identity bound to a secret) before any public test — see AUDIT §9.1.
 2. M1 polish: home-port terrain tessellation/smoothing; ship close-up wake pass.
+3. Asset showroom website (owner directive) + Kraken content (unlocks skill 5).
