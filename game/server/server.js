@@ -90,16 +90,19 @@ let nextId = 1;
 const sessions = new Map(); // admin session token -> expiry
 
 // ---------- http + static + admin REST ----------
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.db': 'application/octet-stream' };
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.bin': 'application/octet-stream', '.wgsl': 'text/plain', '.exr': 'application/octet-stream', '.env': 'application/octet-stream', '.hdr': 'application/octet-stream', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.db': 'application/octet-stream' };
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   const p = u.pathname;
   if (p.startsWith('/api/')) return api(req, res, u);
   let file = null;
-  if (p === '/' || p === '/index.html') file = path.join(GAME, 'client', 'index.html');
-  else if (p.startsWith('/client/')) file = path.join(GAME, 'client', p.slice(8));
+  // client-babylon-c is THE main client (old clients deleted 2026-12-23)
+  if (p === '/' || p === '/index.html') file = path.join(GAME, 'client-babylon-c', 'index.html');
+  else if (p.startsWith('/client/')) file = path.join(GAME, 'client-babylon-c', p.slice(8)); // client-internal fetches use /client/…
+  else if (p.startsWith('/babylon-c/')) file = path.join(GAME, 'client-babylon-c', p.slice(11)); // Babylon port vC — main edition
   else if (p.startsWith('/admin/')) file = path.join(GAME, 'admin', p.slice(7));
   else if (p.startsWith('/shared/')) file = path.join(GAME, 'shared', p.slice(8));
+  if (file && p.endsWith('/') && p !== '/') file = path.join(file, 'index.html'); // directory index (/babylon/, /admin/, …)
   let isFile = false;
   try { isFile = fs.statSync(file).isFile(); } catch { /* missing */ }
   if (!file || !isFile) { res.writeHead(404); return res.end('nf'); }
@@ -232,6 +235,7 @@ function tryFire(p, dx, dz, side, cannonIdx) {
   const coneRad = c.cone * Math.PI / 180;
   if (Math.acos(Math.max(-1, Math.min(1, dx * nx + dz * nz))) > coneRad) return;
   p.lastFire = now;
+  console.log(`[shot] ${p.name} (lv${p.lv}) ${c.id} side=${sgn > 0 ? 's' : 'p'} @(${Math.round(p.x)},${Math.round(p.z)})`);
   const dmg = c.dmg + p.lv * 0.8;
   // hit test: enemies inside the cone AND inside the cannon range
   const hitTest = (e, isPve) => {

@@ -76,9 +76,9 @@ export function xpForLevel(lv) { return lv * lv * 100; }
 // Broadside cannons: fire only from the sides, in a cone around the beam
 // normal. cone = half-angle (deg) from the side normal; range in meters.
 export const CANNONS = [
-  { id: 'falconet',  name: 'Falconet',  cone: 10, range: 300, dmg: 5,  reload: 1800 },
-  { id: 'long',      name: 'Long Gun',  cone: 18, range: 240, dmg: 8,  reload: 2500 },
-  { id: 'carronade', name: 'Carronade', cone: 32, range: 160, dmg: 14, reload: 4000 },
+  { id: 'falconet',  name: 'Falconet',  cone: 10, range: 300, dmg: 5,  reload: 1800, recoil: 0.15 },
+  { id: 'long',      name: 'Long Gun',  cone: 18, range: 240, dmg: 8,  reload: 2500, recoil: 0.24 },
+  { id: 'carronade', name: 'Carronade', cone: 32, range: 160, dmg: 14, reload: 4000, recoil: 0.40 },
 ];
 
 // Points of sail — polar table ported from tides-of-fortune (angle off the

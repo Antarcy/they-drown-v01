@@ -5,7 +5,7 @@
 // Run from the game folder: node tools/bot.js
 // NOTE: game package.json has "type": "module" — this file uses ESM imports.
 import WebSocket from 'ws';
-import { MAP, ISLANDS, inTriangle, distToHome } from '../shared/world.js';
+import { MAP, ISLANDS, inTriangle, distToHome, CANNONS } from '../shared/world.js';
 
 const URL = 'ws://localhost:8901/ws';
 const NAME = process.env.BOT_NAME || 'Finn';
@@ -15,6 +15,7 @@ const HOME = ISLANDS[FACTION];          // Crown home island (world coords)
 const WP_MIN = 700, WP_MAX = 2500;      // patrol waypoint band from home (m)
 const SAFE_MARGIN = 90;                 // keep waypoints this far inside triangle
 const ENGAGE_R = 220;                   // acquire + fire range (m)
+const BOT_CANNON = 1;                   // Long Gun (cone ±18°, range 240m)
 const FIRE_CD = 2600;                   // local cooldown (server reload is 2.5s)
 const INPUT_MS = 100;                   // input send cadence
 const STATUS_MS = 15000;                // status line cadence
@@ -134,12 +135,31 @@ function fireAt(t) {
   const now = Date.now();
   if (now - lastFireAt < FIRE_CD) return false;
   let dx = t.x - px, dz = t.z - pz;
-  const L = Math.hypot(dx, dz) || 1; dx /= L; dz /= L;
-  // side: starboard normal = (cos h, -sin h); pick the side the target is on
-  const side = (dx * Math.cos(estH) + dz * -Math.sin(estH)) >= 0 ? 's' : 'p';
-  send({ t: 'fire', dx: +dx.toFixed(3), dz: +dz.toFixed(3), side });
+  const d = Math.hypot(dx, dz);
+  const c = CANNONS[BOT_CANNON];
+  if (d > c.range || d < 0.001) return false; // beyond this cannon's range
+  dx /= d; dz /= d;
+  const fx = Math.sin(estH), fz = Math.cos(estH);
+  const sgn = (dx * fz - dz * fx >= 0) ? 1 : -1; // side the aim favors (matches server)
+  const nx = fz * sgn, nz = -fx * sgn;           // beam normal
+  const coneRad = c.cone * Math.PI / 180;
+  // only fire when the target sits inside the broadside cone — the server
+  // rejects bow-on/stern-on aim, so firing outside it just wastes the shot
+  if (Math.acos(Math.max(-1, Math.min(1, dx * nx + dz * nz))) > coneRad) return false;
+  send({ t: 'fire', dx: +dx.toFixed(3), dz: +dz.toFixed(3), side: sgn > 0 ? 's' : 'p', cannon: BOT_CANNON });
   lastFireAt = now; stats.shots++;
   return true;
+}
+
+// Turn to PRESENT A BROADSIDE: put the target in the beam cone (≈±90° off the
+// bow), choosing the side that needs less rudder. The old bow-on seek() aimed
+// outside the cannon cone, so the server rejected every shot.
+function presentBeam(t) {
+  const ta = Math.atan2(t.x - px, t.z - pz);
+  const hStar = ta - Math.PI / 2, hPort = ta + Math.PI / 2;
+  const hDes = Math.abs(angDiff(hStar, estH)) <= Math.abs(angDiff(hPort, estH)) ? hStar : hPort;
+  const ru = clamp(angDiff(hDes, estH) * 2.2, -1, 1);
+  send({ t: 'input', th: t.d > 200 ? 1 : 0.6, ru: +ru.toFixed(3) });
 }
 
 // Nearest hostile (PvE ty:1 or enemy-faction player) within range.
@@ -170,11 +190,12 @@ setInterval(() => {
   const exiting = dHomeNow < MAP.SAFE_R + 80;
   const target = retreating ? null : pickTarget(ENGAGE_R);
   if (target && !exiting) {
-    // face the target and fire; close the distance if still far
-    seek(target.x, target.z, target.d > 140 ? 1 : 0.3);
-    // slight lead on moving targets
+    // present a broadside (turn until the target is in the beam cone) and fire;
+    // close the distance if still far
     const lead = clamp(target.d / 300, 0, 0.8);
-    fireAt({ x: target.x + target.vx * lead, z: target.z + target.vz * lead });
+    const aim = { x: target.x + target.vx * lead, z: target.z + target.vz * lead, d: target.d };
+    presentBeam(aim);
+    fireAt(aim);
     return;
   }
   if (target && exiting) {

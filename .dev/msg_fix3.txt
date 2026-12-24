@@ -1,0 +1,23 @@
+Round 3 — bug fix batch (user-reported). I'm implementing now; please QC the plan and validate the code when I send the follow-up.
+
+ROOT CAUSES FOUND (verified by parsing the GLB binaries + reading server/client code):
+
+1. SHIP SAILS SIDEWAYS (the "bad movement"): sloop.glb hull bow is at -Z (vertex slice analysis: width tapers to 0.12 at z=-7 with the bowsprit at y≈1.65; widest amidships z=0..1; mast at z=-1). preloadSloop() does wrap.rotation.y = -PI/2 claiming "bow is +X" — wrong. With that rotation the bow points +X while the ship moves along +Z: the model always cruises beam-on. FIX: wrap.rotation.y = PI (maps -Z bow to +Z forward).
+
+2. SAIL UNDER WATER: sloop_parts.glb (furl/sail/yard) is modeled around y≈0 with the sail hanging DOWN to y=-5.2, while the hull spans y=-1.04..11.25 (mast included). The loader lifts the COMBINED bbox min to +0.4, so the sail sits at water level (underwater with wave bob) and the hull floats ~5m high. FIX: lift the parts group to yard height (+8.0, masthead is 11.25), then seat the hull with a real draft: inner.position.y = -0.35 - bbox.min.y so the keel sits ~0.35m under the waterline.
+
+3. WIND PUSH FROM BEHIND: currently only a max-speed bonus (1+0.25*max(0,cosT)) and constant leeway. FIX (server + client mirror): add a true downwind push acceleration p.vx += w.x * 4.5*down^2*(0.35+ws/24)*DT (down=max(0,cosT)), raise the downwind top-speed bonus to 1+0.55*down^2, and scale leeway down when running off (1-0.6*down).
+
+4. MOVEMENT FEEL: S currently gives full reverse thrust (-6 m/s) which is wrong for square-rigged sailing. FIX: th<0 = brake (extra drag) + weak astern only (min -3). Rudder gate base raised 0.15->0.25 so the helm bites at low speed. Snap now includes own heading h so the client can reconcile rotation (currently the client's predicted heading never corrects — drift source).
+
+5. BROADSIDE CONE FIRING (Skull-and-Bones style, per user): cannons fire ONLY from the sides, in a cone around the beam normal, cone/range/damage/reload per cannon type. New shared CANNONS table:
+   - Falconet:  cone ±10°, range 300m, dmg 5,  reload 1.8s
+   - Long Gun:  cone ±18°, range 240m, dmg 8,  reload 2.5s (default)
+   - Carronade: cone ±32°, range 160m, dmg 14, reload 4.0s
+   Server tryFire(): picks side (client sends side or derives), REJECTS shots whose aim is outside the cannon cone around the side normal (no reload penalty on reject), hit-tests enemies within cone+range. Client clamps the aim into the cone before sending, keys 1/2/3 switch cannon, HUD shows cannon + reload. PvE keeps its direct-fire behavior. bot.js updated to beam the target before firing (otherwise it can never hit with cone rules).
+
+6. SUN GLARE: sea.js specular lobes (pow 340 *0.8 and pow 40 *0.2) + sky sun disc *0.8 are too hot. FIX: new uGlare uniform (default 0.45) multiplies all three; settings slider exposes it.
+
+7. SETTINGS PANEL (user asked): gear button top-right -> panel with Sun glare slider, Camera shake toggle, Volume slider; persisted in localStorage.
+
+Will run the Finn bot against the live server after the restart as the automated test, plus my own browser playtest. Please confirm the plan or flag anything before I send the validation request with the diffs.

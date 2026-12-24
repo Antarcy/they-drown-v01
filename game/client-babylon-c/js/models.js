@@ -1,0 +1,98 @@
+// They Drown — Babylon vC asset registry & loader.
+// All models are procedurally generated GLBs (tools/assetgen) served from
+// /client/assets/models/<quality>/<name>.glb. Quality: 'full' | 'lite'
+// (?q=lite on the URL forces the performance pack everywhere).
+//
+// Conventions baked into every GLB: +Y up, +Z forward, origin at the base
+// (waterline for ships/creatures, feet/bottom for crew & props), meters.
+//
+// Usage:
+//   import { spawnAsset, loadAsset, ASSET_CATEGORIES } from './models.js';
+//   const node = await spawnAsset(scene, 'kraken', { pos: v3, rotY: 1.2, scale: 1 });
+
+export const MODEL_QUALITY =
+  (new URLSearchParams(location.search).get('q')) || 'full';
+
+export const ASSET_CATEGORIES = {
+  ships: ['sloop', 'brig', 'galleon', 'ghostship', 'raft', 'longboat'],
+  monsters: ['kraken', 'serpent', 'leviathan', 'drowned_brute', 'siren', 'crab', 'ghost_shark'],
+  crew: ['sailor', 'captain', 'gunner', 'navigator', 'bosun'],
+  props: ['cannon', 'barrel', 'crate', 'chest', 'wheel', 'lantern', 'anchor',
+    'flag', 'flag_red', 'rock', 'palm', 'oar', 'telescope', 'bell',
+    'cannonballs', 'rope', 'buoy', 'crowsnest', 'treasure'],
+};
+
+export const ALL_ASSETS = Object.values(ASSET_CATEGORIES).flat();
+
+const cache = new Map(); // name -> Promise<TransformNode> template
+
+function collectMeshes(root) {
+  const out = [];
+  for (const m of root.getChildMeshes()) out.push(m);
+  return out;
+}
+
+function boundsOf(root) {
+  let min = new BABYLON.Vector3(Infinity, Infinity, Infinity);
+  let max = new BABYLON.Vector3(-Infinity, -Infinity, -Infinity);
+  for (const m of collectMeshes(root)) {
+    m.computeWorldMatrix(true);
+    const bi = m.getBoundingInfo();
+    min = BABYLON.Vector3.Minimize(min, bi.boundingBox.minimumWorld);
+    max = BABYLON.Vector3.Maximize(max, bi.boundingBox.maximumWorld);
+  }
+  return { min, max };
+}
+
+// Deep-clone a node hierarchy sharing geometry + materials.
+function cloneNode(src, parent, scene) {
+  if (src instanceof BABYLON.Mesh) return src.clone(src.name + '_c', parent, true);
+  const n = new BABYLON.TransformNode(src.name + '_c', scene);
+  n.parent = parent;
+  n.position.copyFrom(src.position);
+  n.rotation.copyFrom(src.rotation);
+  n.scaling.copyFrom(src.scaling);
+  for (const child of src.getChildren()) cloneNode(child, n, scene);
+  return n;
+}
+
+/** Load (and cache) an asset template. Returns a TransformNode root. */
+export function loadAsset(scene, name, quality = MODEL_QUALITY) {
+  const key = `${quality}:${name}`;
+  if (cache.has(key)) return cache.get(key);
+  const p = (async () => {
+    const res = await BABYLON.SceneLoader.ImportMeshAsync(
+      '', `/client/assets/models/${quality}/`, `${name}.glb`, scene);
+    const root = new BABYLON.TransformNode(name, scene);
+    for (const m of res.meshes) {
+      if (!m.parent) m.parent = root;
+    }
+    // Freeze world matrices of static template parts for perf.
+    for (const m of collectMeshes(root)) m.doNotSyncBoundingInfo = true;
+    return root;
+  })();
+  cache.set(key, p);
+  return p;
+}
+
+/** Spawn a cloned instance of an asset.
+ *  opts: { pos: Vector3, rotY: radians, scale: number, quality } */
+export async function spawnAsset(scene, name, opts = {}) {
+  const tpl = await loadAsset(scene, name, opts.quality || MODEL_QUALITY);
+  const root = new BABYLON.TransformNode(name + '_inst', scene);
+  cloneNode(tpl, root, scene);
+  if (opts.pos) root.position.copyFrom(opts.pos);
+  if (opts.rotY) root.rotation.y = opts.rotY;
+  if (opts.scale) root.scaling.setAll(opts.scale);
+  return root;
+}
+
+/** Preload a list of assets (fire-and-forget warmup). */
+export function preloadAssets(scene, names) {
+  return Promise.all(names.map((n) => loadAsset(scene, n).catch(() => null)));
+}
+
+/** Bounds of a spawned/cloned asset root (world space). */
+export function assetBounds(root) {
+  return boundsOf(root);
+}

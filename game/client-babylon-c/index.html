@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>They Drown — naval PvPvE (Babylon vC)</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#06121e;font-family:'Segoe UI',system-ui,sans-serif;color:#e8eef5}
+  #c{position:fixed;inset:0;width:100%;height:100%;cursor:none}
+  #xh{position:fixed;z-index:8;width:36px;height:36px;margin:-18px 0 0 -18px;pointer-events:none;display:none}
+  #xh::before,#xh::after{content:'';position:absolute;background:#ffffffd8;box-shadow:0 0 5px #000c}
+  #xh::before{left:50%;top:0;width:2px;height:100%;margin-left:-1px}
+  #xh::after{top:50%;left:0;height:2px;width:100%;margin-top:-1px}
+  #xh i{position:absolute;inset:8px;border:2px solid #ffffffb0;border-radius:50%;display:block}
+  #xh.s #i,#xh.s i{border-color:#ffd76a}
+  .hud{position:fixed;z-index:5;pointer-events:none}
+  #tl{top:14px;left:16px}
+  #tl .name{font-size:18px;font-weight:700;letter-spacing:.5px}
+  #tl .sub{font-size:12px;opacity:.85}
+  #hpwrap{width:220px;height:10px;background:#00000088;border:1px solid #ffffff33;border-radius:5px;margin-top:6px}
+  #hp{height:100%;width:100%;background:linear-gradient(90deg,#37b24d,#94d82d);border-radius:5px;transition:width .2s}
+  #xpwrap{width:220px;height:5px;background:#00000088;border-radius:3px;margin-top:4px}
+  #xp{height:100%;width:0%;background:#c9a227;border-radius:3px}
+  #tr{top:14px;right:16px;text-align:right;font-size:12px}
+  #wchip{display:inline-block;background:#00000077;border:1px solid #ffffff2a;border-radius:14px;padding:5px 12px;font-size:13px}
+  #warrow{display:inline-block;transition:transform .5s;color:#9ecbff;font-size:15px}
+  #zone{margin-top:8px;background:#00000077;border:1px solid #ffffff2a;border-radius:8px;padding:6px 12px;font-size:12px}
+  #bl{bottom:14px;left:16px;font-size:12px;opacity:.8;background:#00000066;border-radius:8px;padding:6px 10px}
+  #toasts{bottom:70px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:6px;align-items:center}
+  .toast{background:#000000aa;border:1px solid #c9a22766;color:#ffe9a8;padding:7px 16px;border-radius:16px;font-size:13px;animation:tfade 4s forwards}
+  @keyframes tfade{0%{opacity:0;translate:0 8px}8%{opacity:1;translate:0 0}80%{opacity:1}100%{opacity:0}}
+  #badge{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:6;font-weight:700;letter-spacing:2px;border-radius:14px;padding:5px 16px;font-size:13px;pointer-events:none}
+  #badge.safe{background:#0a3d2288;border:1px solid #37b24d;color:#8ce99a}
+  #badge.hostile{background:#3d0a0a88;border:1px solid #e03131;color:#ffa8a8}
+  #insp{position:fixed;bottom:70px;right:16px;z-index:6;background:#000000aa;border:1px solid #ffffff33;border-radius:10px;padding:8px 12px;font-size:12px;display:none;min-width:180px;line-height:1.5}
+  .dmg{position:fixed;z-index:7;color:#ffd76a;font-weight:700;font-size:15px;pointer-events:none;text-shadow:0 1px 2px #000;animation:dmgf .8s forwards}
+  @keyframes dmgf{0%{opacity:1;translate:0 0}100%{opacity:0;translate:0 -34px}}
+  #flash{position:fixed;inset:0;z-index:9;pointer-events:none;background:radial-gradient(ellipse at center, transparent 55%, #ff000066 100%);opacity:0;transition:opacity .12s}
+  #admin{position:fixed;bottom:14px;right:60px;z-index:6;font-size:12px}
+  #admin a{color:#9ecbff;text-decoration:none;border:1px solid #ffffff2a;border-radius:8px;padding:5px 10px;background:#00000077}
+  /* settings + cannon HUD */
+  #gearBtn{position:fixed;bottom:14px;right:16px;z-index:7;width:34px;height:34px;border-radius:50%;border:1px solid #ffffff2a;background:#00000077;color:#e8eef5;font-size:17px;cursor:pointer;line-height:1}
+  #gearBtn:hover{background:#000000bb}
+  #setPanel{position:fixed;bottom:56px;right:16px;z-index:7;display:none;background:#0b1c2cee;border:1px solid #ffffff33;border-radius:10px;padding:12px 14px;min-width:240px;font-size:13px}
+  #setPanel.open{display:block}
+  .srow{display:flex;align-items:center;gap:8px;margin:8px 0}
+  .srow label{flex:0 0 88px;opacity:.85}
+  .srow input[type=range]{flex:1;accent-color:#c9a227}
+  .srow span{width:40px;text-align:right;opacity:.8}
+  #cannonHud{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);z-index:5;background:#00000077;border:1px solid #ffffff2a;border-radius:14px;padding:5px 14px;font-size:12px;pointer-events:none;white-space:nowrap}
+  @media (max-width:640px){#cannonHud{transform:translateX(-50%) translateY(-60px)}}
+  /* vC perf chip (F3 toggles) */
+  #perfChip{position:fixed;top:150px;right:16px;z-index:8;display:none;background:#000000aa;border:1px solid #ffffff2a;border-radius:8px;padding:6px 10px;font-size:11px;font-family:Consolas,monospace;color:#9ecbff;pointer-events:none;text-align:right;line-height:1.6}
+  #perfChip.on{display:block}
+  /* faction select */
+  #ov{position:fixed;inset:0;z-index:20;background:radial-gradient(1200px 700px at 50% 30%,#0d2b46,#06121e 75%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px}
+  #ov h1{margin:0;font-size:34px;letter-spacing:6px;color:#e8ecf2;text-shadow:0 2px 12px #000}
+  #ov .tag{opacity:.75;font-size:13px;letter-spacing:2px}
+  #cards{display:flex;gap:16px}
+  .fcard{width:230px;border-radius:12px;padding:16px;cursor:pointer;border:2px solid #ffffff22;background:#0b1c2cdd;transition:.15s;text-align:center}
+  .fcard:hover{transform:translateY(-3px)}
+  .fcard.sel{border-color:var(--acc);box-shadow:0 0 22px var(--acc)66}
+  .fcard .g{font-size:30px;color:var(--acc)}
+  .fcard h2{margin:6px 0 4px;font-size:17px}
+  .fcard .sea{font-size:12px;color:#9fb3c8}
+  .fcard .trim{display:flex;gap:6px;justify-content:center;margin-top:10px}
+  .fcard .trim i{width:22px;height:10px;border-radius:3px;display:block}
+  #join{display:flex;gap:8px;align-items:center}
+  #nameIn{background:#0b1c2c;border:1px solid #ffffff33;color:#fff;border-radius:8px;padding:9px 12px;font-size:14px;width:170px;outline:none}
+  #start{background:linear-gradient(180deg,#c9a227,#a8861d);border:none;color:#141414;font-weight:700;font-size:15px;border-radius:8px;padding:10px 26px;cursor:pointer;letter-spacing:1px}
+  #start:disabled{opacity:.4;cursor:default}
+</style>
+<script src="https://cdn.babylonjs.com/babylon.js"></script>
+<script src="https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js"></script>
+<script src="https://cdn.babylonjs.com/materialsLibrary/babylonjs.materials.min.js"></script>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="ov">
+  <h1>THEY DROWN</h1>
+  <div class="tag">NAVAL PVPVE · 1680–1750 · CHOOSE YOUR FLAG</div>
+  <div id="cards"></div>
+  <div id="join">
+    <input id="nameIn" placeholder="Sailor name…" maxlength="16">
+    <button id="start" disabled>SET SAIL</button>
+  </div>
+</div>
+
+<div class="hud" id="tl">
+  <div class="name" id="hName">—</div>
+  <div class="sub" id="hSub">—</div>
+  <div id="hpwrap"><div id="hp"></div></div>
+  <div id="xpwrap"><div id="xp"></div></div>
+</div>
+<div class="hud" id="tr">
+  <span id="wchip">— <span id="warrow">➤</span> <span id="wspd"></span></span>
+  <div id="zone">—</div>
+</div>
+<div class="hud" id="bl">W/S throttle · A/D helm · crosshair side picks the cannon · SPACE / LEFT CLICK fire</div>
+<div id="xh"><i id="xi"></i></div>
+<div id="badge" class="safe">SAFE</div>
+<div id="insp"></div>
+<div id="flash"></div>
+<div class="hud" id="toasts"></div>
+<div id="cannonHud"></div>
+<div id="perfChip"></div>
+<button id="gearBtn" title="Settings">⚙</button>
+<div id="setPanel">
+  <div class="srow"><label>Sea glare</label><input id="glareIn" type="range" min="0" max="1" step="0.05"><span id="glareVal">45%</span></div>
+  <div class="srow"><label>Camera shake</label><input id="shakeIn" type="checkbox"></div>
+  <div class="srow"><label>Volume</label><input id="volIn" type="range" min="0" max="1" step="0.05"><span id="volVal">90%</span></div>
+</div>
+<div id="admin"><a href="/admin/" target="_blank">⚙ admin / support</a></div>
+
+<script type="module" src="/babylon-c/js/main.js"></script>
+</body>
+</html>
