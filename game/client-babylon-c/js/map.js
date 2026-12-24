@@ -41,7 +41,10 @@ export function createMap(els, getState, onToggle) {
 
   // ---------- fog of war (one bit per cell, persisted) ----------
   const fog = new Uint8Array(COLS * ROWS);
-  try { const s = localStorage.getItem(FOG_KEY); if (s) fog.set(b64dec(s).subarray(0, fog.length)); } catch (_) {}
+  try {
+    const s = localStorage.getItem(FOG_KEY);
+    if (s) { const d = b64dec(s); if (d.length === fog.length) fog.set(d); } // exact size only — if CELL/bounds ever change, bump FOG_KEY or start fresh
+  } catch (_) {}
   const fogCv = document.createElement('canvas'); // grid-resolution mask, scaled up soft
   fogCv.width = COLS; fogCv.height = ROWS;
   const fogCtx = fogCv.getContext('2d');
@@ -235,6 +238,7 @@ export function createMap(els, getState, onToggle) {
   zout.onclick = () => setZoom(zoom / 1.5, W / 2, H / 2);
   closeBtn.onclick = () => hideMap();
   addEventListener('resize', () => { if (open) resize(); });
+  addEventListener('beforeunload', fogFlush); // don't lose fog still queued in the debounce when the tab closes
 
   // ---------- open / close ----------
   function showMap() {

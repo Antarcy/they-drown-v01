@@ -357,7 +357,7 @@ function onEv(e) {
   else if (e.k === 'loot') { sound.pickup(); toast('+' + e.g + ' gold'); }
   else if (e.k === 'lvl') { myLv = e.lv; if (typeof e.xp === 'number') myXp = e.xp; toast('⭐ ' + e.m); }
   else if (e.k === 'zone') toast(e.m);
-  else if (e.k === 'sunk') { toast('☠ ' + e.m); }
+  else if (e.k === 'sunk') { toast('☠ ' + e.m); spawned = false; } // server relocates us — re-snap on the next snapshot instead of lerping a fog corridor home
 }
 function setWeather(w) {
   weatherNow = w;
