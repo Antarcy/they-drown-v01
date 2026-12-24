@@ -31,6 +31,11 @@ export async function createFFTOcean(scene, camera, opts = {}) {
 
   const noise = await (await fetch(ASSET + '00_noise0.exr')).arrayBuffer();
   const wavesSettings = new WavesSettings();
+  // Spread the waves: the JONSWAP peak wavelength scales as (windSpeed * fetch)^(2/3),
+  // so a longer fetch pushes the spectral peak to longer wavelengths and the crests sit
+  // further apart. ~2.5x the demo defaults keeps the sea lively but less choppy/dense.
+  wavesSettings.local.fetch = 2.5e5; // demo default 1e5
+  wavesSettings.swell.fetch = 7.5e5; // demo default 3e5
   const wg = new WavesGenerator(size, wavesSettings, scene, rttStub, noise);
   await wg.initAsync();
   material.setWavesGenerator(wg);

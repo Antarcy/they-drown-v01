@@ -7,7 +7,9 @@
 // literals (no float-array uniforms), so the Babylon GLSL->WGSL transpiler has
 // nothing dynamic to lower.
 const W = {
-  L: [26.5, 15.8, 9.6, 5.9, 3.7, 2.3],
+  // Wavelengths (m) stretched ~1.7x so crests sit further apart (matches the FFT
+  // fetch bump); amplitudes unchanged, so the sea reads calmer/more spread, not choppier.
+  L: [45, 27, 16.3, 10, 6.3, 3.9],
   A: [0.45, 0.27, 0.16, 0.10, 0.06, 0.04],
   D: [0, 23, -17, 38, -31, 64],
   Q: [0.14, 0.12, 0.10, 0.08, 0.06, 0.04], // Σ ≈ 0.55 (Deep QC cap)

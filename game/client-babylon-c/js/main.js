@@ -138,10 +138,20 @@ let weatherNow = { state: 'BREEZE', wd: 0, ws: 9, amp: 1, fog: 0.35, shadow: 450
 const keys = {};
 const xh = document.getElementById('xh');
 let lastAim = null;
+// Right-drag orbit camera: hold the right button and drag to swing around the ship;
+// a quick right-click (no drag) still inspects. yaw/pitch glide home on release.
+const orbit = { active: false, dragged: false, startX: 0, startY: 0, lastX: 0, lastY: 0, yaw: 0, pitch: 0, yawT: 0, pitchT: 0 };
 addEventListener('mousemove', (e) => {
   lastAim = e;
   xh.style.left = e.clientX + 'px';
   xh.style.top = e.clientY + 'px';
+  if (orbit.active) {
+    const dx = e.clientX - orbit.lastX, dy = e.clientY - orbit.lastY;
+    orbit.lastX = e.clientX; orbit.lastY = e.clientY;
+    if (Math.abs(e.clientX - orbit.startX) + Math.abs(e.clientY - orbit.startY) > 6) orbit.dragged = true;
+    orbit.yawT -= dx * 0.005;
+    orbit.pitchT = Math.max(-0.75, Math.min(0.5, orbit.pitchT + dy * 0.004));
+  }
 });
 let cannonIdx = 1; // Long Gun by default; 1/2/3 switch cannon type
 addEventListener('keydown', (e) => {
@@ -162,8 +172,21 @@ function updCannonHud() {
 updCannonHud();
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('mousedown', (e) => {
-  if (e.button === 2) { inspect(e); return; }
+  if (e.button === 2) {
+    // Begin a potential orbit drag; inspect fires on mouseup only if it never dragged.
+    orbit.active = true; orbit.dragged = false;
+    orbit.startX = orbit.lastX = e.clientX;
+    orbit.startY = orbit.lastY = e.clientY;
+    return;
+  }
   if (myShip) fire(e);
+});
+addEventListener('mouseup', (e) => {
+  if (e.button === 2 && orbit.active) {
+    orbit.active = false;
+    if (!orbit.dragged) inspect(e); // quick right-click = inspect
+    orbit.yawT = 0; orbit.pitchT = 0; // glide back to the follow cam
+  }
 });
 
 // ---------- aiming (picking ray → y=0 plane) ----------
@@ -349,6 +372,11 @@ function toast(msg, ms) {
 // ---------- main loop ----------
 let lastT = performance.now(), rockT = 0;
 const camOff = new BABYLON.Vector3(0, 105, -80);
+// Orbit camera basis derived from the default follow offset (spherical around the ship):
+// R = distance, E0 = elevation, A0 = azimuth. yaw/pitch offsets rotate this basis.
+const ORBIT_R = camOff.length();
+const ORBIT_E0 = Math.asin(camOff.y / ORBIT_R);
+const ORBIT_A0 = Math.atan2(camOff.x, camOff.z);
 const windVec = (wd) => ({ x: Math.sin(wd), z: Math.cos(wd) });
 function loop() {
   const now = performance.now();
@@ -456,10 +484,19 @@ function loop() {
   BABYLON.Vector3.LerpToRef(loop.lead, leadT, 0.06, loop.lead);
   loop.shake = Math.max(0, (loop.shake || 0) - dt * 6);
   const sh = settings.shake ? loop.shake * 1.5 : 0;
+  // Right-drag orbit: smoothly swing the follow offset around the ship; glide home on release.
+  const oK = Math.min(1, dt * 10);
+  orbit.yaw += (orbit.yawT - orbit.yaw) * oK;
+  orbit.pitch += (orbit.pitchT - orbit.pitch) * oK;
+  const oE = Math.max(0.12, Math.min(1.45, ORBIT_E0 + orbit.pitch));
+  const oA = ORBIT_A0 + orbit.yaw;
+  const oX = ORBIT_R * Math.cos(oE) * Math.sin(oA);
+  const oZ = ORBIT_R * Math.cos(oE) * Math.cos(oA);
+  const oY = ORBIT_R * Math.sin(oE);
   camera.position.set(
-    px + camOff.x + loop.lead.x + (Math.random() - 0.5) * sh,
-    camOff.y,
-    pz + camOff.z + loop.lead.z + (Math.random() - 0.5) * sh
+    px + oX + loop.lead.x + (Math.random() - 0.5) * sh,
+    oY,
+    pz + oZ + loop.lead.z + (Math.random() - 0.5) * sh
   );
   camera.setTarget(new BABYLON.Vector3(px + loop.lead.x * 0.5, 0, pz + loop.lead.z * 0.5));
 
