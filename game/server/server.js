@@ -454,11 +454,7 @@ function skillUnlocked(p, id) {
 }
 function useSkill(p, id) {
   const now = Date.now();
-  // M2 (AUDIT §9.5): skill 5 "The Deep Calls" is the Kraken-slaying reward and is
-  // intentionally unimplemented until the Kraken content lands. Respond honestly
-  // instead of silently no-op'ing (the old behaviour shipped a dead button).
-  if (id === 5) { send(p, { t: 'ev', e: { k: 'msg', m: 'The Deep Calls have not yet been awakened.' } }); return; }
-  if (![2, 3, 4].includes(id)) return;
+  if (![2, 3, 4, 5].includes(id)) return;
   if (!skillUnlocked(p, id)) { send(p, { t: 'ev', e: { k: 'msg', m: 'That skill is not yours yet.' } }); return; }
   const sk = SKILLS.find((s) => s.id === id);
   if ((p.skillCd[id] || 0) > now) return; // still on cooldown
@@ -490,6 +486,19 @@ function useSkill(p, id) {
     // Full Sail: +40% speed for 6s
     p.boostUntil = now + 6000;
     send(p, { t: 'ev', e: { k: 'boost' } });
+  } else if (id === 5) {
+    // The Deep Calls — the Kraken's own power, earned by slaying it. Tentacles
+    // rise from the depths and slam every enemy around you (heavy AoE).
+    const R = 260;
+    let hit = 0;
+    for (const e of allPve()) {
+      if (e.dead) continue;
+      if (Math.hypot(e.x - p.x, e.z - p.z) > R) continue;
+      damage(e, 60 + p.lv * 2, p);
+      hit++;
+    }
+    broadcastEv({ k: 'deep', x: p.x, z: p.z, r: R }, p);
+    send(p, { t: 'ev', e: { k: 'deepCalls', hit, x: p.x, z: p.z, r: R } });
   }
 }
 

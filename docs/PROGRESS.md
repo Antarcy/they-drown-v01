@@ -65,7 +65,20 @@ Fixed the AUDIT.md §9 holes; verified with `.dev/m2-security-test.mjs` (7/7 pas
 - Screenshot-verified via CDP: pirate-ship and kraken-sea-monster both render correctly; sidebar selection + deep-link switching work.
 - Note: some creature/prop models ship with plain untextured materials — the showroom shows the assets as-is.
 
-## Next step
-1. **M3 gate: real accounts** (identity bound to a secret) before any public test — see AUDIT §9.1.
-2. M1 polish: home-port terrain tessellation/smoothing; ship close-up wake pass.
-3. Asset showroom website (owner directive) + Kraken content (unlocks skill 5).
+### 2026-12-24 (night) — Skill 5 "The Deep Calls" implemented (server + client VFX)
+- **Server** (`server.js` `useSkill` id 5): AoE kraken power — radius 260 m, damages every non-dead PvE entity in range for `60 + lv*2`, broadcasts `deep` event (900 m audience) and sends the caster `deepCalls` with hit count. Unlock: quest 4 "Heart of the Abyss" reward (`qIdx >= 5`).
+- **Data** (`shared/world.js`): skill 5 cd 30 s, real description ("Call the Kraken's own power — tentacles slam every enemy around you.").
+- **Client VFX** (`main.js`): `deepCalls(x,z,r)` spawns 7 `kraken-tentacle` GLB clones in a ring (16–25 m tall, scaled via `assetBounds`), rise → sway → sink animation over ~2–2.7 s, staggered splash rings, screen shake + toast for the caster. Clones share geometry/materials with the cached template; disposal keeps them.
+- **Bug found + fixed:** asset templates freeze bounding info (`doNotSyncBoundingInfo = true`, models.js) — scaled clones kept stale world bounds and were dropped by frustum culling (invisible tentacles). Fix: unfreeze + `refreshBoundingInfo()` + `alwaysSelectAsActiveMesh = true` on VFX clones. Screenshot-verified via `?deeptest` hook: tentacles visible rising around the player.
+- Dev hook `?deeptest` (guarded, harmless in production) auto-joins and re-fires the VFX every 2 s for screenshots.
+- Deferred (owner: "finish the kraken later"): kraken spawn announcement, boss-encounter polish, live end-to-end skill-5 test with a real qIdx≥5 account.
+
+## Next step — M3: Accounts (roadmap gate; identity takeover is the documented M2 blocker)
+Directive re-read 2026-12-24 (owner desktop `directive/`). Plan, in dependency order:
+
+1. **M3a — Server accounts** (owner: `game/server/`): accounts/identities/sessions/tickets tables in node:sqlite; HTTP API `POST /api/register|login|logout`, `GET /api/me`, `POST /api/ticket` (one-time, 30 s TTL, WS auth via `?ticket=`); scrypt password hashing (D-006: Argon2id needs a native dep — scrypt is built-in, revisit at deploy); email verify + password reset with single-use expiring tokens via dev mail sink (`game/dev-mail/`); Discord OAuth2 flow behind env config (honest 503 when unconfigured); per-IP rate limit on auth routes; unique captain names + filter; guest join removed. Test: `.dev/m3-auth-test.mjs` (register/login/ticket/reuse/expiry/wrong-password/name-taken/guest-rejected).
+2. **M3b — Client login** (owner: `game/client-babylon-c/`): auth overlay (login/register tabs) before the join flow; ticket → WS connect; logout; session state in HUD. No anonymous play.
+3. **M3c — Bot harness** (owner: `game/tools/bots/`): many headless bots (AGENTS.md) that register via the API, join with tickets, sail/fire/chat; report tick time, bandwidth, errors. Foundation for the M9 load tests.
+4. Integration: restart live server, full auth test suite, multi-bot run, PROGRESS + DECISIONS (D-006 scrypt, D-007 dev mail sink) updated, commit.
+
+Then M4 (combat validation) per roadmap. Kraken polish deferred by owner.

@@ -7,6 +7,7 @@ import { MAP, FACTIONS, ISLANDS, xpForLevel, CANNONS, effFromCos, LAYERS, layerA
 import { createSea, waveY as seaWaveY } from './sea.js';
 import { createFFTOcean } from './fftsea.js';
 import { buildWorld } from './world.js';
+import { spawnAsset, assetBounds } from './models.js';
 import { ShipNet, Shots, buildSloop, preloadSloop, preloadAllModels, createWake } from './ships.js';
 import { createWeather } from './weather.js';
 import { sound } from './sound.js';
@@ -612,6 +613,71 @@ function onMsg(m) {
   } else if (m.t === 'weath') setWeather(m.w);
   else if (m.t === 'ev') onEv(m.e);
 }
+// ---------- The Deep Calls (skill 5) — kraken tentacle VFX ----------
+// Tentacles rise from the deep in a ring around the caster, sway, then sink back.
+// Clones share geometry+materials with the cached template, so dispose keeps them.
+const deepTentacles = []; // { root, born, dur, phase, target, y0 }
+
+async function deepCalls(x, z, r) {
+  const N = 7;
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * Math.PI * 2 + Math.random() * 0.6;
+    const rad = r * (0.30 + Math.random() * 0.50);
+    const tx = x + Math.cos(a) * rad;
+    const tz = z + Math.sin(a) * rad;
+    try {
+      const root = await spawnAsset(scene, 'kraken-tentacle', {
+        pos: new BABYLON.Vector3(tx, 0, tz),
+        rotY: Math.random() * Math.PI * 2,
+      });
+      const b = assetBounds(root);
+      const size = b.max.subtract(b.min);
+      const target = 16 + Math.random() * 9; // 16–25 m tall
+      const s = target / Math.max(size.y, 0.001);
+      root.scaling.setAll(s);
+      const y0 = -(target + 6); // fully submerged start (tip 6 m under the surface)
+      root.position.y = y0;
+      // The asset template freezes bounding info for perf (doNotSyncBoundingInfo). A
+      // scaled/positioned clone would keep stale world bounds and get dropped by
+      // frustum culling — unfreeze, refresh, and force-active so the VFX always draws.
+      for (const m of root.getChildMeshes(false)) {
+        m.doNotSyncBoundingInfo = false;
+        m.alwaysSelectAsActiveMesh = true;
+        if (m.refreshBoundingInfo) { try { m.refreshBoundingInfo(); } catch (_) {} }
+      }
+      root.computeWorldMatrix(true);
+      deepTentacles.push({ root, born: performance.now(), dur: 2000 + Math.random() * 700, phase: Math.random() * 6.28, target, y0 });
+    } catch (_) { /* model unavailable — the surge splashes still carry the effect */ }
+  }
+  // surge: splash rings scattered across the whole radius
+  for (let i = 0; i < 12; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const rad = r * (0.15 + Math.random() * 0.85);
+    setTimeout(() => shots.splash(x + Math.cos(a) * rad, z + Math.sin(a) * rad), i * 55);
+  }
+}
+
+function updateDeepTentacles(now) {
+  for (let i = deepTentacles.length - 1; i >= 0; i--) {
+    const t = deepTentacles[i];
+    const a = (now - t.born) / t.dur;
+    if (a >= 1) { t.root.dispose(false, false); deepTentacles.splice(i, 1); continue; }
+    let y;
+    if (a < 0.32) {            // rise: smoothstep from submerged to upright
+      const k = a / 0.32;
+      y = t.y0 + (k * k * (3 - 2 * k)) * (0 - t.y0);
+    } else if (a < 0.62) {     // sway at the top
+      y = Math.sin((a - 0.32) / 0.30 * Math.PI * 2) * 1.4;
+    } else {                   // sink back down (accelerating)
+      const k = (a - 0.62) / 0.38;
+      y = t.y0 * (k * k);
+    }
+    t.root.position.y = y;
+    t.root.rotation.z = Math.sin(now / 230 + t.phase) * 0.13;
+    t.root.rotation.x = Math.cos(now / 270 + t.phase) * 0.10;
+  }
+}
+
 function onEv(e) {
   if (e.k === 'shot' || e.k === 'eshot') {
     shots.fire(e.x, e.z, e.dx, e.dz);
@@ -646,6 +712,13 @@ function onEv(e) {
   else if (e.k === 'broadside') { toast('💥 Broadside! ' + e.hit + ' target' + (e.hit === 1 ? '' : 's') + ' hit', 1800); sound.cannonSmall(0.5); }
   else if (e.k === 'repaired') { toast('🔧 Hull patched to ' + e.hp + '%', 1800); }
   else if (e.k === 'boost') { toast('⛵ Full sail — +40% speed for 6s', 1800); }
+  else if (e.k === 'deep') { deepCalls(e.x, e.z, e.r); sound.splash(); } // remote caster
+  else if (e.k === 'deepCalls') {
+    deepCalls(e.x, e.z, e.r);
+    toast('🐙 The Deep Calls! ' + e.hit + ' target' + (e.hit === 1 ? '' : 's') + ' slammed', 2200);
+    sound.splash();
+    loop.shake = 1;
+  }
 }
 function setWeather(w) {
   weatherNow = w;
@@ -789,6 +862,7 @@ function loop() {
     myWake.update(now, (x, z) => waveY(x, z, t, windVec(weatherNow.wd), weatherNow.amp) * 0.5, camera.position, weatherNow.vis);
   }
   shots.update();
+  updateDeepTentacles(now); // skill 5 — kraken tentacle VFX
   autoAttack(now); // skill slot 1 — fires the cannon at enemies in the beam when enabled
   updSkillbar();   // cooldown sweeps + lock/active states
   if (now - rockT > 500) { rockT = now; world.streamRocks(px, pz); } // vC cadence
@@ -896,6 +970,17 @@ if (location.search.includes('devui')) {
       ly, co, cg: cg.filter((p) => p[1] > 0), dk,
       s: [{ i: -3, x: px + 40, z: pz + 60, h: 1, f: 1, lv: 9, ty: 2, n: 'Privateer', sp: 0, hp: 80, hm: 100, el: 1, en: 'Elite Privateer Vex' }] });
   }, 200);
+}
+
+// ---------- dev hook (?deeptest) — fire The Deep Calls VFX for screenshots ----------
+// Auto-starts the scene (joins the live server) and re-triggers the skill-5
+// tentacle VFX at the player's position every 2 s, so any screenshot timing
+// catches the tentacles mid-animation. Harmless in production.
+if (location.search.includes('deeptest')) {
+  nameIn.value = 'Deep Tester';
+  document.querySelectorAll('.fcard')[0].click();
+  startBtn.click();
+  setInterval(() => { if (myShip) deepCalls(myShip.position.x, myShip.position.z, 260); }, 2000);
 }
 
 // ---------- dev probe (?probe) — dump visible scene meshes to screen for screenshots ----------

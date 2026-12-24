@@ -30,3 +30,10 @@ Format: D-xxx | date | decision | options compared | rationale | measurements.
 - SPEC.md ยง3.5 names: The Drowned Company (teal/bone), The Gilded Crown (navy/gold), The Black Tide (black/crimson).
 - SPEC_CLAUSE.md ยง8 names: The Crown's Wake (navy/gold), The Drowned Company (red/pirate), The Abyssal Choir (teal). The existing prototype and README use the CLAUSE names.
 - Decision: keep the prototype's existing three factions (Crown's Wake, Drowned Company, Abyssal Choir) since SPEC ยง1.1 says keep current names unless SPEC says otherwise, and the CLAUSE document is the more detailed production blueprint. Log for owner confirmation; renaming later is cheap, rework is not.
+## D-006 — Password hashing: scrypt (built-in) now, Argon2id at deploy
+- Date: 2026-12-24
+- SPEC ง9.1 asks for Argon2id. Argon2 requires a native module (argon2) or WASM; the project rule is zero-dependency server (only `ws`). Decision: use Node's built-in `crypto.scrypt` (N=2**15, r=8, p=1, 32-byte salt, randomBytes 16 password) for M3 dev. Record: swap to Argon2id (or bcrypt fallback) when the deploy stack (PostgreSQL/Redis, Docker) lands, with a migration that rehashes on next login.
+
+## D-007 — M3 dev mail sink + Discord gating
+- Date: 2026-12-24
+- No SMTP or Discord credentials exist in dev. Decision: email verification and password-reset tokens are written to `game/dev-mail/*.txt` (and logged) instead of sent; the API shape stays identical so a real mailer can be swapped in. Discord OAuth2 endpoints exist but return 503 `discord-not-configured` unless `DISCORD_CLIENT_ID`/`DISCORD_CLIENT_SECRET` env vars are set — honest failure, no fake login. Owner supplies credentials when the public test server is planned.

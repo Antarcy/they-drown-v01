@@ -265,7 +265,7 @@ export const SKILLS = [
   { id: 2, key: 'broadside', name: 'Broadside',   icon: '💥', desc: 'Fire every cannon you own in one volley.',                   cd: 15000, unlock: 'q2' },
   { id: 3, key: 'repair',    name: 'Repair',      icon: '🔧', desc: 'Patch 30% of your hull back together.',                      cd: 25000, unlock: 'q3' },
   { id: 4, key: 'fillsail',  name: 'Full Sail',   icon: '⛵', desc: 'Catch a gust — +40% speed for 6 seconds.',                   cd: 20000, unlock: 8 },
-  { id: 5, key: 'deep',      name: 'The Deep Calls', icon: '🐙', desc: '??? — a power earned only from the Kraken.',              cd: 0,     unlock: 'q5' },
+  { id: 5, key: 'deep',      name: 'The Deep Calls', icon: '🐙', desc: 'Call the Kraken\'s own power — tentacles slam every enemy around you.', cd: 30000, unlock: 'q5' },
 ];
 
 // Points of sail — polar table ported from tides-of-fortune (angle off the
