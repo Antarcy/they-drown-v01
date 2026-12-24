@@ -1,0 +1,53 @@
+﻿FINAL CONFIRMATION - applied all 3 defects from your chart-map review, commit 82a7085. D1: added beforeunload fogFlush + tooltip now says temporary. D2: exact-size load (d.length === fog.length) else ignore stale blob. D3: spawned=false on sunk event (server respawns at home island, confirmed in server.js line 271). Live re-test: reloaded, joined, opened chart - single fog blob at spawn, exact-size load path loaded the v3 save cleanly, no console errors. Diff below - confirm SHIP or flag anything left.
+
+diff --git a/game/client-babylon-c/index.html b/game/client-babylon-c/index.html
+index 68a9ca3..dbed6b6 100644
+--- a/game/client-babylon-c/index.html
++++ b/game/client-babylon-c/index.html
+@@ -133,7 +133,7 @@
+     <span id="mapZoom">100%</span>
+     <button id="mapZout" title="Zoom out">−</button>
+     <button id="mapZin" title="Zoom in">+</button>
+-    <label title="Lift the fog of war — show the whole chart"><input id="mapReveal" type="checkbox"> Reveal all</label>
++    <label title="Show the whole chart (temporary — fog returns when unchecked)"><input id="mapReveal" type="checkbox"> Reveal all</label>
+     <button id="mapClose" title="Close (M / ESC)">✕</button>
+   </div>
+   <div id="mapHint">WHEEL / +− ZOOM · DRAG PAN · DBL-CLICK ZOOM IN · M OR ESC CLOSE</div>
+diff --git a/game/client-babylon-c/js/main.js b/game/client-babylon-c/js/main.js
+index a62a23f..d634b04 100644
+--- a/game/client-babylon-c/js/main.js
++++ b/game/client-babylon-c/js/main.js
+@@ -357,7 +357,7 @@ function onEv(e) {
+   else if (e.k === 'loot') { sound.pickup(); toast('+' + e.g + ' gold'); }
+   else if (e.k === 'lvl') { myLv = e.lv; if (typeof e.xp === 'number') myXp = e.xp; toast('⭐ ' + e.m); }
+   else if (e.k === 'zone') toast(e.m);
+-  else if (e.k === 'sunk') { toast('☠ ' + e.m); }
++  else if (e.k === 'sunk') { toast('☠ ' + e.m); spawned = false; } // server relocates us — re-snap on the next snapshot instead of lerping a fog corridor home
+ }
+ function setWeather(w) {
+   weatherNow = w;
+diff --git a/game/client-babylon-c/js/map.js b/game/client-babylon-c/js/map.js
+index 760de9d..cd28b78 100644
+--- a/game/client-babylon-c/js/map.js
++++ b/game/client-babylon-c/js/map.js
+@@ -41,7 +41,10 @@ export function createMap(els, getState, onToggle) {
+ 
+   // ---------- fog of war (one bit per cell, persisted) ----------
+   const fog = new Uint8Array(COLS * ROWS);
+-  try { const s = localStorage.getItem(FOG_KEY); if (s) fog.set(b64dec(s).subarray(0, fog.length)); } catch (_) {}
++  try {
++    const s = localStorage.getItem(FOG_KEY);
++    if (s) { const d = b64dec(s); if (d.length === fog.length) fog.set(d); } // exact size only — if CELL/bounds ever change, bump FOG_KEY or start fresh
++  } catch (_) {}
+   const fogCv = document.createElement('canvas'); // grid-resolution mask, scaled up soft
+   fogCv.width = COLS; fogCv.height = ROWS;
+   const fogCtx = fogCv.getContext('2d');
+@@ -235,6 +238,7 @@ export function createMap(els, getState, onToggle) {
+   zout.onclick = () => setZoom(zoom / 1.5, W / 2, H / 2);
+   closeBtn.onclick = () => hideMap();
+   addEventListener('resize', () => { if (open) resize(); });
++  addEventListener('beforeunload', fogFlush); // don't lose fog still queued in the debounce when the tab closes
+ 
+   // ---------- open / close ----------
+   function showMap() {
+

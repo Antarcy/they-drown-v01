@@ -4,7 +4,7 @@
 // checkbox that lifts the fog entirely. Pure canvas 2D — no Babylon dependency.
 // The world model comes from /shared/world.js so the chart always matches the
 // simulation bounds (same triangle, islands and rock scatter as the 3D world).
-import { MAP, FACTIONS, ISLANDS, VERTS, rocks } from '/shared/world.js';
+import { MAP, FACTIONS, ISLANDS, VERTS, LAYERS, GOODS, buyPrice, REEF, reefOpenings, rocks } from '/shared/world.js';
 
 const CELL = 160;                      // fog-of-war cell size (m)
 const REVEAL_R = 650;                  // chart unlocked this far around the ship (m)
@@ -119,6 +119,15 @@ export function createMap(els, getState, onToggle) {
     ctx.lineTo(sx(VERTS[2].x), sy(VERTS[2].z));
     ctx.closePath();
   }
+  // similar triangle shrunk toward the centroid (0,0) by factor s — the set of
+  // points with triDist >= (1-s)*inradius, i.e. one depth-layer boundary
+  function triPathScaled(s) {
+    ctx.beginPath();
+    ctx.moveTo(sx(VERTS[0].x * s), sy(VERTS[0].z * s));
+    ctx.lineTo(sx(VERTS[1].x * s), sy(VERTS[1].z * s));
+    ctx.lineTo(sx(VERTS[2].x * s), sy(VERTS[2].z * s));
+    ctx.closePath();
+  }
   function draw() {
     if (fogDirty) fogRedraw();
     const st = getState();
@@ -142,23 +151,64 @@ export function createMap(els, getState, onToggle) {
       ctx.stroke();
     }
     ctx.restore();
+    // depth-layer bands — painter's algorithm: fill the largest triangle first,
+    // then each inner boundary triangle (scaled toward the centroid) paints over
+    // the centre. With the 4 equal 975 m bands (min 0/975/1950/2925, inradius
+    // 3900) the boundaries sit at s = 0.75 / 0.5 / 0.25, so the visible L0
+    // region is the ring between the coast and s = 0.75.
+    const INR = MAP.R / 2; // inradius — triDist 0 at the border, INR at the centroid
+    ctx.save(); triPath(); ctx.clip();
+    for (let i = 0; i < LAYERS.length; i++) {
+      const s = Math.max(0, (INR - LAYERS[i].min) / INR);
+      triPathScaled(s);
+      ctx.fillStyle = LAYERS[i].color + '26'; // ~0.15 alpha
+      ctx.fill();
+    }
+    // faint 1px outlines at each layer boundary (975 / 1950 / 2925 m) so the
+    // zone edges read clearly
+    ctx.strokeStyle = 'rgba(255,255,255,0.16)'; ctx.lineWidth = 1;
+    for (let i = 1; i < LAYERS.length; i++) {
+      triPathScaled(Math.max(0, (INR - LAYERS[i].min) / INR));
+      ctx.stroke();
+    }
+    ctx.restore();
     // coastline
     triPath(); ctx.strokeStyle = 'rgba(126,178,222,0.55)'; ctx.lineWidth = 1.5; ctx.stroke();
-    // safe-zone arcs + islands (sand ring, grass top, faction rim + glyph + label)
+    // islands — all 13: the 3 faction starters (faction glyph + rim) and the
+    // 10 trade ports (anchor glyph + gold rim), each with a name label above.
+    // Starters also get a faint sanctuary circle (MAP.SAFE_R) and a dashed
+    // reef ring (REEF.r) whose two reefOpenings(f) angles show as gaps.
     ctx.textAlign = 'center';
     for (const isl of ISLANDS) {
-      const f = FACTIONS[isl.faction];
-      ctx.beginPath(); ctx.arc(sx(isl.x), sy(isl.z), MAP.SAFE_R * k, 0, 7);
-      ctx.strokeStyle = f.css + '66'; ctx.setLineDash([5, 5]); ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]);
+      const X = sx(isl.x), Y = sy(isl.z);
+      const starter = isl.faction >= 0;
+      const f = starter ? FACTIONS[isl.faction] : null;
+      if (starter) {
+        // sanctuary — very faint circle at MAP.SAFE_R
+        ctx.beginPath(); ctx.arc(X, Y, MAP.SAFE_R * k, 0, 7);
+        ctx.strokeStyle = 'rgba(140,233,154,0.16)'; ctx.lineWidth = 1; ctx.stroke();
+        // reef ring with the two openings as gaps
+        const gaps = reefOpenings(isl.faction);
+        const rr = REEF.r * k, gh = REEF.gapHalf;
+        ctx.beginPath();
+        ctx.arc(X, Y, rr, gaps[0] + gh, gaps[1] - gh);
+        ctx.moveTo(X + Math.cos(gaps[1] + gh) * rr, Y + Math.sin(gaps[1] + gh) * rr);
+        ctx.arc(X, Y, rr, gaps[1] + gh, gaps[0] - gh + Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255,122,102,0.55)'; ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 5]); ctx.stroke(); ctx.setLineDash([]);
+      }
       const ir = Math.max(3, isl.r * k);
-      ctx.beginPath(); ctx.arc(sx(isl.x), sy(isl.z), ir, 0, 7); ctx.fillStyle = '#c2b280'; ctx.fill();
-      ctx.beginPath(); ctx.arc(sx(isl.x), sy(isl.z), ir * 0.62, 0, 7); ctx.fillStyle = '#4d8f3f'; ctx.fill();
-      ctx.beginPath(); ctx.arc(sx(isl.x), sy(isl.z), ir + 2.5, 0, 7); ctx.strokeStyle = f.css; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.beginPath(); ctx.arc(X, Y, ir, 0, 7); ctx.fillStyle = '#c2b280'; ctx.fill();
+      ctx.beginPath(); ctx.arc(X, Y, ir * 0.62, 0, 7); ctx.fillStyle = starter ? '#4d8f3f' : '#8a6d3b'; ctx.fill();
+      ctx.beginPath(); ctx.arc(X, Y, ir + 2.5, 0, 7);
+      ctx.strokeStyle = starter ? f.css : '#e0b84f'; ctx.lineWidth = 1.5; ctx.stroke();
       if (ir > 5) {
-        ctx.fillStyle = f.css; ctx.font = '700 12px Segoe UI, system-ui, sans-serif';
-        ctx.fillText(f.glyph, sx(isl.x), sy(isl.z) + 4);
-        ctx.fillStyle = '#dce7f2'; ctx.font = '600 11px Segoe UI, system-ui, sans-serif';
-        ctx.fillText(f.name.toUpperCase(), sx(isl.x), sy(isl.z) + ir + 14);
+        ctx.fillStyle = starter ? f.css : '#ffe9a8';
+        ctx.font = '700 11px Segoe UI, system-ui, sans-serif';
+        ctx.fillText(starter ? f.glyph : '⚓', X, Y + 4);
+        ctx.fillStyle = starter ? '#dce7f2' : '#ffe9a8';
+        ctx.font = '600 10px Segoe UI, system-ui, sans-serif';
+        ctx.fillText(isl.name.toUpperCase(), X, Y - ir - 6);
       }
     }
     // rocks
@@ -169,6 +219,38 @@ export function createMap(els, getState, onToggle) {
     if (!revealAll) {
       ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'medium';
       ctx.drawImage(fogCv, sx(BX0), sy(BZ0), (BX1 - BX0) * k, (BZ1 - BZ0) * k);
+    }
+    // zone labels — drawn AFTER the fog so they stay readable over uncharted
+    // water too (the chart is the only place depth zones are ever shown).
+    // NAME + "Lv a–b": Abyss at the centroid, Deep Waters mid-band on the left
+    // side, Shallows/Patrol Waters along the axis toward the top vertex.
+    ctx.textAlign = 'center';
+    for (let i = 0; i < LAYERS.length; i++) {
+      const L = LAYERS[i];
+      const width = (isFinite(L.max) ? L.max : L.min + 900) - L.min; // band width (m)
+      if (width * k < 26) continue; // band too thin on screen at this zoom
+      const mid = L.min + width / 2;
+      let lx, lz;
+      if (i === LAYERS.length - 1) { lx = 0; lz = 0; } // Abyss — centroid
+      else if (i === LAYERS.length - 2) {              // Deep Waters — left mid-band
+        const mx = (VERTS[0].x + VERTS[1].x) / 2, mz = (VERTS[0].z + VERTS[1].z) / 2;
+        const s = 1 - mid / INR; // scale the edge midpoint toward the centroid
+        lx = mx * s; lz = mz * s;
+      } else {                                          // Shallows/Patrols — top axis
+        const s = (INR - mid) / INR;
+        lx = 0; lz = VERTS[0].z * s;
+      }
+      const X = sx(lx), Y = sy(lz);
+      ctx.font = '700 11px Segoe UI, system-ui, sans-serif';
+      ctx.strokeStyle = 'rgba(5,10,16,0.85)'; ctx.lineWidth = 3;
+      ctx.strokeText(L.name.toUpperCase(), X, Y);
+      ctx.fillStyle = L.color;
+      ctx.fillText(L.name.toUpperCase(), X, Y);
+      const lv = 'Lv ' + L.pveLv[0] + '–' + L.pveLv[1];
+      ctx.font = '600 10px Segoe UI, system-ui, sans-serif';
+      ctx.strokeText(lv, X, Y + 13);
+      ctx.fillStyle = 'rgba(220,231,242,0.92)';
+      ctx.fillText(lv, X, Y + 13);
     }
     // other ships — hidden inside the fog unless reveal-all is on
     for (const s of st.ships) {
@@ -212,6 +294,29 @@ export function createMap(els, getState, onToggle) {
       ctx.fillStyle = 'rgba(220,231,242,0.8)'; ctx.font = '11px Segoe UI, system-ui, sans-serif'; ctx.textAlign = 'left';
       ctx.fillText('1 km', bx + km + 6, by + 4);
     }
+    // depth-layer legend — screen space, right side below the compass
+    {
+      const rows = LAYERS.slice().reverse(); // Abyss first — matches the centre-out bands
+      const lw = 182, rowH = 17, pad = 9;
+      const lh = pad * 2 + rows.length * rowH;
+      const lx = W - 14 - lw, ly = 56; // compass sits at top-right (y ≤ 44) — no overlap
+      ctx.fillStyle = 'rgba(8,15,24,0.78)';
+      ctx.fillRect(lx, ly, lw, lh);
+      ctx.strokeStyle = 'rgba(126,178,222,0.35)'; ctx.lineWidth = 1;
+      ctx.strokeRect(lx + 0.5, ly + 0.5, lw - 1, lh - 1);
+      ctx.textAlign = 'left';
+      for (let i = 0; i < rows.length; i++) {
+        const L = rows[i], ry = ly + pad + i * rowH + 9;
+        ctx.fillStyle = L.color; ctx.fillRect(lx + 8, ry - 7, 10, 10);
+        ctx.fillStyle = '#dce7f2'; ctx.font = '600 11px Segoe UI, system-ui, sans-serif';
+        ctx.fillText(L.name, lx + 24, ry + 2);
+        const range = isFinite(L.max) ? L.min + '–' + L.max + 'm' : L.min + 'm+';
+        ctx.fillStyle = 'rgba(220,231,242,0.55)'; ctx.font = '10px Segoe UI, system-ui, sans-serif';
+        ctx.textAlign = 'right';
+        ctx.fillText(range, lx + lw - 8, ry + 2);
+        ctx.textAlign = 'left';
+      }
+    }
   }
 
   // ---------- input ----------
@@ -240,6 +345,44 @@ export function createMap(els, getState, onToggle) {
   addEventListener('resize', () => { if (open) resize(); });
   addEventListener('beforeunload', fogFlush); // don't lose fog still queued in the debounce when the tab closes
 
+  // ---------- markets panel (tab next to the chart controls) ----------
+  // A scrollable list of every island with the goods it sells; the search box
+  // filters by good name (case-insensitive substring) down to the islands
+  // that stock it, showing that item's price. Markup lives in index.html.
+  const mktsBtn = document.getElementById('mapMktsBtn');
+  const mktsPanel = document.getElementById('mapMkts');
+  const mktsSearch = document.getElementById('mapMktsSearch');
+  const mktsList = document.getElementById('mapMktsList');
+  const mktsClose = document.getElementById('mapMktsClose');
+  function renderMarkets(q) {
+    if (!mktsList) return;
+    q = (q || '').trim().toLowerCase();
+    let html = '';
+    for (const isl of ISLANDS) {
+      let goods = isl.goods;
+      if (q) {
+        const hits = GOODS.filter((g) => isl.goods.includes(g.id) && g.name.toLowerCase().includes(q));
+        if (!hits.length) continue; // island doesn't sell anything matching
+        goods = hits.map((g) => g.id);
+      }
+      const zoneName = LAYERS[isl.zone] ? LAYERS[isl.zone].name : '—';
+      html += '<div class="mk-card"><div class="mk-head"><span class="mk-name">' + isl.name + '</span>' +
+        '<span class="mk-zone">' + zoneName + '</span></div>';
+      for (const gid of goods) {
+        const g = GOODS[gid];
+        html += '<div class="mk-row"><span>' + g.name + '</span><span class="mk-price">' + buyPrice(gid, isl) + ' g</span></div>';
+      }
+      html += '</div>';
+    }
+    mktsList.innerHTML = html || '<div class="mk-empty">No island sells that.</div>';
+  }
+  if (mktsBtn && mktsPanel && mktsList) {
+    renderMarkets('');
+    mktsBtn.onclick = () => mktsPanel.classList.toggle('on');
+    if (mktsClose) mktsClose.onclick = () => mktsPanel.classList.remove('on');
+    if (mktsSearch) mktsSearch.oninput = () => renderMarkets(mktsSearch.value);
+  }
+
   // ---------- open / close ----------
   function showMap() {
     if (open) return;
@@ -253,6 +396,8 @@ export function createMap(els, getState, onToggle) {
     if (!open) return;
     open = false;
     ov.classList.remove('on');
+    if (mktsPanel) mktsPanel.classList.remove('on'); // markets panel closes with the chart
+    if (mktsSearch && mktsSearch.value) { mktsSearch.value = ''; renderMarkets(''); }
     if (onToggle) onToggle(false);
     fogFlush(); // persist immediately on close (debounced saves may still be pending)
   }

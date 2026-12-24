@@ -21,7 +21,7 @@ function waveTermsGLSL() {
   const d = W.D.map((x) => (x * Math.PI) / 180);
   let s = '';
   for (let i = 0; i < 6; i++) {
-    s += `  { float k=6.28318/${W.L[i]}; float om=sqrt(9.81*k); float dir=wa+${d[i].toFixed(6)};` +
+    s += `  { float k=6.28318/${W.L[i].toFixed(4)}; float om=sqrt(9.81*k); float dir=wa+${d[i].toFixed(6)};` +
       ` vec2 d=vec2(cos(dir),sin(dir)); float ph=k*dot(d,xz)-om*uTime;` +
       ` float A=${W.A[i]}*uAmp; float Q=${W.Q[i]};` +
       ` disp.x+=Q*A*d.x*cos(ph); disp.z+=Q*A*d.y*cos(ph); disp.y+=A*sin(ph); }\n`;

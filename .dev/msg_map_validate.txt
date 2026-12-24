@@ -1,0 +1,426 @@
+VALIDATION REQUEST - chart map (M) feature, commit 57f2d6d on main.
+
+Context: I added a nautical chart overlay to They Drown (Babylon.js naval PVPVE, client in game/client-babylon-c). Press M or the chart button to open it. Requirements from the user: zoom very close (up to 1200%) and unzoom to 75%, fog of war that unlocks as you sail and persists, plus a "Reveal all" checkbox that lifts the fog entirely.
+
+Implementation summary:
+- New file js/map.js (~260 lines): pure canvas 2D overlay, no Babylon dependency. Triangle world bounds from shared/world.js VERTS. Fog = Uint8Array bitset (one byte per 160 m cell), base64-encoded in localStorage key td_fog_v3, drawn via an offscreen grid canvas scaled up with image smoothing for soft edges. revealAt(px,pz) marks cells within a 650 m radius, called every frame from the main loop. Zoom 0.75-12 anchored at cursor (wheel), +/- buttons (1.5x), double-click (1.8x); left-drag pan clamped to world bounds. Draws: void outside triangle, sea gradient, 1 km grid clipped to the sea, coastline, safe-zone dashed arcs, islands (sand/grass/faction rim/glyph/label), deterministic rocks, fog, other-ship dots (hidden in fog unless reveal-all), player heading arrow + reveal-radius ring, compass N, 1 km scale bar.
+- index.html: overlay CSS + markup (canvas, CHART bar with zoom readout, +/- buttons, Reveal all checkbox, close button, hint line).
+- main.js: import + createMap wiring; M/Escape key handling; map button; revealAt each frame; update() each frame; crosshair hidden while map open.
+
+Bug found and fixed during live testing (included in this diff): the ship is built at the origin and its position is lerped toward the authoritative snapshot at 12%/frame. On join the hull glided from (0,0) to the spawn (~0,-7121) over ~40 frames, and revealAt charted that whole glide as a fog corridor across the map (plus the camera glided). Fix: a `spawned` flag; on the first snapshot the hull position is set directly to the authoritative px/pz, and revealAt is deferred until that first fix lands so the origin is never charted. FOG_KEY bumped to v3 so dev saves carrying the bogus corridor/blob are discarded.
+
+Live-tested in browser: page loads with no console errors; joined, M opens the chart, +/- changes the zoom readout (100->150->100%), Reveal all lifts the fog and shows the full chart, ESC and the chart button both close/reopen it. After the fix, a fresh join shows exactly one compact revealed blob around the spawn island and the rest of the chart under fog.
+
+Please validate the full diff below for correctness and edge cases. Specifically:
+1. Fog persistence: bitset encode/decode, bounds check on load (subarray), flush on close + debounced save. Any way to corrupt or lose fog?
+2. Zoom/pan math: cursor-anchored zoom, clampPan, the wxOf/wzOf inverse transform. Correct?
+3. The spawn snap fix: any race between the snap handler and the loop's lerp/reveal? Could `spawned` ever stay false while the ship sails (fog never unlocks)?
+4. revealAt cell indexing (r*COLS+c), COLS/ROWS vs bounds, off-by-one at map edges.
+5. Anything that could throw per-frame (getState shape, FACTIONS lookup, canvas state leaks like save/restore or setLineDash).
+6. Performance: fogRedraw only when dirty, drawImage of an 88x77 canvas per frame - acceptable?
+
+Full diff (f6330f5..57f2d6d):diff --git a/game/client-babylon-c/index.html b/game/client-babylon-c/index.html
+index 883602f..68a9ca3 100644
+--- a/game/client-babylon-c/index.html
++++ b/game/client-babylon-c/index.html
+@@ -69,6 +69,20 @@
+   #nameIn{background:#0b1c2c;border:1px solid #ffffff33;color:#fff;border-radius:8px;padding:9px 12px;font-size:14px;width:170px;outline:none}
+   #start{background:linear-gradient(180deg,#c9a227,#a8861d);border:none;color:#141414;font-weight:700;font-size:15px;border-radius:8px;padding:10px 26px;cursor:pointer;letter-spacing:1px}
+   #start:disabled{opacity:.4;cursor:default}
++  /* chart map (M) */
++  #mapOv{position:fixed;inset:0;z-index:30;background:#04101af2;display:none}
++  #mapOv.on{display:block}
++  #mapCv{position:absolute;inset:0;width:100%;height:100%;cursor:grab}
++  #mapBar{position:absolute;top:12px;left:14px;z-index:2;display:flex;gap:10px;align-items:center;background:#000000aa;border:1px solid #ffffff2a;border-radius:10px;padding:7px 12px;font-size:12px}
++  #mapBar b{font-size:13px;letter-spacing:2px;color:#c9a227}
++  #mapBar span{opacity:.85;min-width:40px;text-align:center}
++  #mapBar button{background:#0b1c2c;border:1px solid #ffffff33;color:#e8eef5;border-radius:6px;width:24px;height:24px;cursor:pointer;font-size:14px;line-height:1;padding:0}
++  #mapBar button:hover{background:#16324c}
++  #mapBar label{display:flex;gap:5px;align-items:center;cursor:pointer;opacity:.9;user-select:none}
++  #mapBar input{accent-color:#c9a227;width:15px;height:15px;cursor:pointer}
++  #mapHint{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:2;background:#00000088;border-radius:12px;padding:5px 14px;font-size:11px;opacity:.75;pointer-events:none;white-space:nowrap}
++  #mapBtn{position:fixed;bottom:14px;right:200px;z-index:7;width:34px;height:34px;border-radius:50%;border:1px solid #ffffff2a;background:#00000077;color:#e8eef5;font-size:15px;cursor:pointer;line-height:1}
++  #mapBtn:hover{background:#000000bb}
+ </style>
+ <script src="https://cdn.babylonjs.com/babylon.js"></script>
+ <script src="https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js"></script>
+@@ -111,6 +125,19 @@
+   <div class="srow"><label>Camera shake</label><input id="shakeIn" type="checkbox"></div>
+   <div class="srow"><label>Volume</label><input id="volIn" type="range" min="0" max="1" step="0.05"><span id="volVal">90%</span></div>
+ </div>
++<button id="mapBtn" title="Chart map (M)">🗺</button>
++<div id="mapOv">
++  <canvas id="mapCv"></canvas>
++  <div id="mapBar">
++    <b>CHART</b>
++    <span id="mapZoom">100%</span>
++    <button id="mapZout" title="Zoom out">−</button>
++    <button id="mapZin" title="Zoom in">+</button>
++    <label title="Lift the fog of war — show the whole chart"><input id="mapReveal" type="checkbox"> Reveal all</label>
++    <button id="mapClose" title="Close (M / ESC)">✕</button>
++  </div>
++  <div id="mapHint">WHEEL / +− ZOOM · DRAG PAN · DBL-CLICK ZOOM IN · M OR ESC CLOSE</div>
++</div>
+ <div id="admin"><a href="/admin/" target="_blank">⚙ admin / support</a></div>
+ 
+ <script type="module" src="/babylon-c/js/main.js"></script>
+diff --git a/game/client-babylon-c/js/main.js b/game/client-babylon-c/js/main.js
+index 459c486..a62a23f 100644
+--- a/game/client-babylon-c/js/main.js
++++ b/game/client-babylon-c/js/main.js
+@@ -10,6 +10,7 @@ import { buildWorld } from './world.js';
+ import { ShipNet, Shots, buildSloop, preloadSloop, createWake } from './ships.js';
+ import { createWeather } from './weather.js';
+ import { sound } from './sound.js';
++import { createMap } from './map.js';
+ 
+ // ---------- settings (persisted) ----------
+ const settings = (() => {
+@@ -132,7 +133,7 @@ let perfT = 0;
+ 
+ // ---------- state ----------
+ let ws = null, myId = -1, myFaction = 0, myLv = 1, myXp = 0, myLoot = 0, myHp = 100, isAdmin = false;
+-let myShip = null, snapPx = 0, snapPz = 0, haveSnap = false;
++let myShip = null, snapPx = 0, snapPz = 0, haveSnap = false, spawned = false;
+ let myWake = null, tGlobal = 0;
+ let weatherNow = { state: 'BREEZE', wd: 0, ws: 9, amp: 1, fog: 0.35, shadow: 450, vis: 750, sun: 1 };
+ const keys = {};
+@@ -141,6 +142,7 @@ let lastAim = null;
+ // Right-drag orbit camera: hold the right button and drag to swing around the ship;
+ // a quick right-click (no drag) still inspects. yaw/pitch glide home on release.
+ const orbit = { active: false, dragged: false, startX: 0, startY: 0, lastX: 0, lastY: 0, yaw: 0, pitch: 0, yawT: 0, pitchT: 0 };
++let mapUI = null; // chart map (M) — created below, guarded in handlers until then
+ addEventListener('mousemove', (e) => {
+   lastAim = e;
+   xh.style.left = e.clientX + 'px';
+@@ -157,6 +159,8 @@ let cannonIdx = 1; // Long Gun by default; 1/2/3 switch cannon type
+ addEventListener('keydown', (e) => {
+   keys[e.code] = true;
+   if (e.code === 'Space') { e.preventDefault(); fire(); }
++  if (e.code === 'KeyM' && mapUI && myShip) mapUI.toggle(); // chart map — in-game only
++  if (e.code === 'Escape' && mapUI) mapUI.close();
+   if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+     cannonIdx = +e.code.slice(5) - 1;
+     send({ t: 'cannon', i: cannonIdx });
+@@ -189,6 +193,24 @@ addEventListener('mouseup', (e) => {
+   }
+ });
+ 
++// ---------- chart map (M) ----------
++// Canvas chart of the triangular sea: zoom/pan, fog of war unlocked by sailing
++// (persisted), and a "Reveal all" checkbox. See map.js for the drawing side.
++mapUI = createMap({
++  ov: document.getElementById('mapOv'), cv: document.getElementById('mapCv'),
++  revealIn: document.getElementById('mapReveal'), zoomVal: document.getElementById('mapZoom'),
++  zin: document.getElementById('mapZin'), zout: document.getElementById('mapZout'),
++  closeBtn: document.getElementById('mapClose'),
++}, () => ({
++  px: myShip ? myShip.position.x : 0,
++  pz: myShip ? myShip.position.z : 0,
++  h: myShip ? myShip.rotation.y : 0,
++  faction: myFaction,
++  ships: [...ships.map].filter(([id]) => id !== myId)
++    .map(([id, s]) => ({ x: s.g.position.x, z: s.g.position.z, f: (entsInfo[id] || {}).f || 0 })),
++}), (isOpen) => { xh.style.display = isOpen || !myShip ? 'none' : 'block'; }); // hide crosshair over the chart
++document.getElementById('mapBtn').onclick = () => { if (myShip) mapUI.toggle(); };
++
+ // ---------- aiming (picking ray → y=0 plane) ----------
+ const groundPlane = new BABYLON.Plane(0, 1, 0, 0);
+ function groundPoint(e) {
+@@ -297,6 +319,9 @@ function onMsg(m) {
+     toast('Welcome aboard, ' + m.name + '. Home waters: ' + FACTIONS[myFaction].sea);
+   } else if (m.t === 'snap') {
+     snapPx = m.px; snapPz = m.pz; haveSnap = true;
++    // first authoritative fix: place the hull at its spawn directly. Lerping from the
++    // origin would drag a fog-of-war corridor across the whole chart and glide the camera.
++    if (myShip && !spawned) { myShip.position.x = m.px; myShip.position.z = m.pz; spawned = true; }
+     // reconcile own heading + speed with the authority (wrapped delta, Deep QC)
+     if (myShip && typeof m.h === 'number') {
+       let dh = m.h - myShip.rotation.y;
+@@ -432,6 +457,7 @@ function loop() {
+     myShip.position.z += (snapPz - myShip.position.z) * 0.12;
+   }
+   const px = myShip ? myShip.position.x : 0, pz = myShip ? myShip.position.z : 0;
++  if (myShip && mapUI && spawned) mapUI.revealAt(px, pz); // fog unlocks as you sail — also while the chart is closed; wait for the first authoritative fix so the origin never gets charted
+ 
+   // buoyancy: 5 wave samples → heave/pitch/roll on damped springs
+   // (tides-of-fortune feel: the hull rides the Gerstner sea instead of sliding)
+@@ -530,6 +556,7 @@ function loop() {
+     perfChip.textContent = `${Math.round(engine.getFps())} fps · ${scene.getActiveMeshes().length} meshes · ${backend}`;
+   }
+ 
++  if (mapUI) mapUI.update(); // chart redraws only while open (no-op otherwise)
+   scene.render();
+ }
+ engine.runRenderLoop(loop);
+diff --git a/game/client-babylon-c/js/map.js b/game/client-babylon-c/js/map.js
+new file mode 100644
+index 0000000..760de9d
+--- /dev/null
++++ b/game/client-babylon-c/js/map.js
+@@ -0,0 +1,259 @@
++// They Drown — chart map (M key): a 2D canvas chart of the triangular sea.
++// Zoom (wheel / +− / dbl-click, 75 % .. 1200 %), drag pan, fog of war that
++// unlocks as the ship sails (persisted in localStorage) and a "Reveal all"
++// checkbox that lifts the fog entirely. Pure canvas 2D — no Babylon dependency.
++// The world model comes from /shared/world.js so the chart always matches the
++// simulation bounds (same triangle, islands and rock scatter as the 3D world).
++import { MAP, FACTIONS, ISLANDS, VERTS, rocks } from '/shared/world.js';
++
++const CELL = 160;                      // fog-of-war cell size (m)
++const REVEAL_R = 650;                  // chart unlocked this far around the ship (m)
++const ZOOM_MIN = 0.75;                 // "unzoom" floor — 75 %
++const ZOOM_MAX = 12;                   // very close
++const PAD = 46;                        // fit padding (px)
++const FOG_KEY = 'td_fog_v3'; // v3: origin-frame reveal fixed — earlier dev saves carry bogus blobs
++const FOG_COLOR = 'rgba(3,9,16,0.93)';
++
++// chart bounds = triangle + margin (world x → screen right, world z → screen down)
++const MX = MAP.R * 0.8660254;
++const BX0 = -MX - 260, BX1 = MX + 260, BZ0 = -MAP.R - 260, BZ1 = MAP.R * 0.5 + 260;
++const CX = (BX0 + BX1) / 2, CZ = (BZ0 + BZ1) / 2;
++const COLS = Math.ceil((BX1 - BX0) / CELL), ROWS = Math.ceil((BZ1 - BZ0) / CELL);
++
++const ROCKS = rocks(); // deterministic scatter — same list the 3D world streams
++
++function b64enc(u8) { let s = ''; for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8192)); return btoa(s); }
++function b64dec(str) { const s = atob(str); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; }
++
++/**
++ * createMap(els, getState, onToggle)
++ *   els      — { ov, cv, revealIn, zoomVal, zin, zout, closeBtn } DOM nodes
++ *   getState — () => ({ px, pz, h, faction, ships:[{x,z,f}] }) polled while open
++ *   onToggle — (open:boolean) => void (used to hide the crosshair, etc.)
++ */
++export function createMap(els, getState, onToggle) {
++  const { ov, cv, revealIn, zoomVal, zin, zout, closeBtn } = els;
++  const ctx = cv.getContext('2d');
++  let W = 0, H = 0, dpr = 1;
++  let zoom = 1, panX = 0, panY = 0;
++  let open = false, revealAll = false;
++  let dragging = false, dragX = 0, dragY = 0;
++
++  // ---------- fog of war (one bit per cell, persisted) ----------
++  const fog = new Uint8Array(COLS * ROWS);
++  try { const s = localStorage.getItem(FOG_KEY); if (s) fog.set(b64dec(s).subarray(0, fog.length)); } catch (_) {}
++  const fogCv = document.createElement('canvas'); // grid-resolution mask, scaled up soft
++  fogCv.width = COLS; fogCv.height = ROWS;
++  const fogCtx = fogCv.getContext('2d');
++  let fogDirty = true, saveT = 0;
++
++  function fogRedraw() {
++    fogCtx.clearRect(0, 0, COLS, ROWS);
++    fogCtx.fillStyle = FOG_COLOR;
++    for (let r = 0; r < ROWS; r++)
++      for (let c = 0; c < COLS; c++)
++        if (!fog[r * COLS + c]) fogCtx.fillRect(c, r, 1, 1);
++    fogDirty = false;
++  }
++  function fogFlush() { try { localStorage.setItem(FOG_KEY, b64enc(fog)); } catch (_) {} }
++  function fogSave() { clearTimeout(saveT); saveT = setTimeout(fogFlush, 1500); }
++
++  // unlock every cell within REVEAL_R of (px,pz) — called every frame by the game loop
++  function revealAt(px, pz) {
++    const c0 = Math.max(0, Math.floor((px - REVEAL_R - BX0) / CELL));
++    const c1 = Math.min(COLS - 1, Math.floor((px + REVEAL_R - BX0) / CELL));
++    const r0 = Math.max(0, Math.floor((pz - REVEAL_R - BZ0) / CELL));
++    const r1 = Math.min(ROWS - 1, Math.floor((pz + REVEAL_R - BZ0) / CELL));
++    const r2 = REVEAL_R * REVEAL_R;
++    let changed = false;
++    for (let r = r0; r <= r1; r++) {
++      const wz = BZ0 + (r + 0.5) * CELL;
++      for (let c = c0; c <= c1; c++) {
++        const i = r * COLS + c;
++        if (fog[i]) continue;
++        const wx = BX0 + (c + 0.5) * CELL;
++        if ((wx - px) * (wx - px) + (wz - pz) * (wz - pz) <= r2) { fog[i] = 1; changed = true; }
++      }
++    }
++    if (changed) { fogDirty = true; fogSave(); }
++  }
++
++  // ---------- transforms ----------
++  const fit = () => Math.min((W - PAD * 2) / (BX1 - BX0), (H - PAD * 2) / (BZ1 - BZ0));
++  const sx = (wx) => (wx - CX) * fit() * zoom + W / 2 + panX;
++  const sy = (wz) => (wz - CZ) * fit() * zoom + H / 2 + panY;
++  const wxOf = (mx) => (mx - W / 2 - panX) / (fit() * zoom) + CX;
++  const wzOf = (my) => (my - H / 2 - panY) / (fit() * zoom) + CZ;
++
++  function resize() {
++    dpr = Math.min(2, window.devicePixelRatio || 1);
++    W = ov.clientWidth; H = ov.clientHeight;
++    cv.width = Math.max(1, Math.round(W * dpr)); cv.height = Math.max(1, Math.round(H * dpr));
++    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
++  }
++  function clampPan() {
++    const lx = (BX1 - BX0) * fit() * zoom / 2 + W / 2, ly = (BZ1 - BZ0) * fit() * zoom / 2 + H / 2;
++    panX = Math.max(-lx, Math.min(lx, panX));
++    panY = Math.max(-ly, Math.min(ly, panY));
++  }
++  function setZoom(z, ax, ay) {
++    const nz = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
++    if (ax !== undefined) { // keep the world point under the cursor pinned while zooming
++      const wx = wxOf(ax), wz = wzOf(ay);
++      zoom = nz;
++      panX = ax - W / 2 - (wx - CX) * fit() * zoom;
++      panY = ay - H / 2 - (wz - CZ) * fit() * zoom;
++    } else zoom = nz;
++    clampPan();
++    zoomVal.textContent = Math.round(zoom * 100) + '%';
++  }
++
++  // ---------- drawing ----------
++  function triPath() {
++    ctx.beginPath();
++    ctx.moveTo(sx(VERTS[0].x), sy(VERTS[0].z));
++    ctx.lineTo(sx(VERTS[1].x), sy(VERTS[1].z));
++    ctx.lineTo(sx(VERTS[2].x), sy(VERTS[2].z));
++    ctx.closePath();
++  }
++  function draw() {
++    if (fogDirty) fogRedraw();
++    const st = getState();
++    const k = fit() * zoom; // px per metre
++    ctx.clearRect(0, 0, W, H);
++    // uncharted void outside the triangle
++    ctx.fillStyle = '#0a1119';
++    ctx.fillRect(0, 0, W, H);
++    // sea inside the triangle
++    const g = ctx.createLinearGradient(0, sy(BZ0), 0, sy(BZ1));
++    g.addColorStop(0, '#0d2b46'); g.addColorStop(1, '#0a1f33');
++    triPath(); ctx.fillStyle = g; ctx.fill();
++    // faint 1 km grid, clipped to the sea
++    ctx.save(); triPath(); ctx.clip();
++    const step = 1000 * k;
++    if (step > 14) {
++      ctx.strokeStyle = 'rgba(158,203,255,0.07)'; ctx.lineWidth = 1;
++      ctx.beginPath();
++      for (let x = Math.ceil(BX0 / 1000) * 1000; x <= BX1; x += 1000) { ctx.moveTo(sx(x), sy(BZ0)); ctx.lineTo(sx(x), sy(BZ1)); }
++      for (let z = Math.ceil(BZ0 / 1000) * 1000; z <= BZ1; z += 1000) { ctx.moveTo(sx(BX0), sy(z)); ctx.lineTo(sx(BX1), sy(z)); }
++      ctx.stroke();
++    }
++    ctx.restore();
++    // coastline
++    triPath(); ctx.strokeStyle = 'rgba(126,178,222,0.55)'; ctx.lineWidth = 1.5; ctx.stroke();
++    // safe-zone arcs + islands (sand ring, grass top, faction rim + glyph + label)
++    ctx.textAlign = 'center';
++    for (const isl of ISLANDS) {
++      const f = FACTIONS[isl.faction];
++      ctx.beginPath(); ctx.arc(sx(isl.x), sy(isl.z), MAP.SAFE_R * k, 0, 7);
++      ctx.strokeStyle = f.css + '66'; ctx.setLineDash([5, 5]); ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]);
++      const ir = Math.max(3, isl.r * k);
++      ctx.beginPath(); ctx.arc(sx(isl.x), sy(isl.z), ir, 0, 7); ctx.fillStyle = '#c2b280'; ctx.fill();
++      ctx.beginPath(); ctx.arc(sx(isl.x), sy(isl.z), ir * 0.62, 0, 7); ctx.fillStyle = '#4d8f3f'; ctx.fill();
++      ctx.beginPath(); ctx.arc(sx(isl.x), sy(isl.z), ir + 2.5, 0, 7); ctx.strokeStyle = f.css; ctx.lineWidth = 1.5; ctx.stroke();
++      if (ir > 5) {
++        ctx.fillStyle = f.css; ctx.font = '700 12px Segoe UI, system-ui, sans-serif';
++        ctx.fillText(f.glyph, sx(isl.x), sy(isl.z) + 4);
++        ctx.fillStyle = '#dce7f2'; ctx.font = '600 11px Segoe UI, system-ui, sans-serif';
++        ctx.fillText(f.name.toUpperCase(), sx(isl.x), sy(isl.z) + ir + 14);
++      }
++    }
++    // rocks
++    ctx.fillStyle = 'rgba(122,138,150,0.8)';
++    const rr = Math.max(0.8, 10 * k * 0.12);
++    for (const rk of ROCKS) { ctx.beginPath(); ctx.arc(sx(rk.x), sy(rk.z), rr, 0, 7); ctx.fill(); }
++    // fog of war — grid mask scaled up with smoothing for soft edges
++    if (!revealAll) {
++      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'medium';
++      ctx.drawImage(fogCv, sx(BX0), sy(BZ0), (BX1 - BX0) * k, (BZ1 - BZ0) * k);
++    }
++    // other ships — hidden inside the fog unless reveal-all is on
++    for (const s of st.ships) {
++      if (!revealAll) {
++        const c = Math.floor((s.x - BX0) / CELL), r = Math.floor((s.z - BZ0) / CELL);
++        if (c < 0 || r < 0 || c >= COLS || r >= ROWS || !fog[r * COLS + c]) continue;
++      }
++      const f = FACTIONS[s.f] || FACTIONS[0];
++      ctx.beginPath(); ctx.arc(sx(s.x), sy(s.z), 3.5, 0, 7);
++      ctx.fillStyle = f.css; ctx.fill();
++      ctx.strokeStyle = '#ffffffaa'; ctx.lineWidth = 1; ctx.stroke();
++    }
++    // player marker (heading arrow) + reveal-radius ring
++    {
++      const px = sx(st.px), pz = sy(st.pz);
++      ctx.beginPath(); ctx.arc(px, pz, REVEAL_R * k, 0, 7);
++      ctx.strokeStyle = 'rgba(255,255,255,0.10)'; ctx.lineWidth = 1; ctx.stroke();
++      const f = FACTIONS[st.faction] || FACTIONS[0];
++      ctx.save();
++      ctx.translate(px, pz);
++      ctx.rotate(Math.PI - st.h); // world +z is screen-down; heading 0 = +z
++      ctx.beginPath(); ctx.moveTo(0, -7); ctx.lineTo(4.5, 5); ctx.lineTo(0, 2.5); ctx.lineTo(-4.5, 5); ctx.closePath();
++      ctx.fillStyle = f.css; ctx.fill();
++      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.stroke();
++      ctx.restore();
++    }
++    // compass + 1 km scale bar
++    ctx.fillStyle = 'rgba(220,231,242,0.75)'; ctx.font = '700 12px Segoe UI, system-ui, sans-serif'; ctx.textAlign = 'center';
++    ctx.fillText('N', W - 26, 26);
++    ctx.beginPath(); ctx.moveTo(W - 26, 30); ctx.lineTo(W - 26, 44);
++    ctx.strokeStyle = 'rgba(220,231,242,0.5)'; ctx.lineWidth = 1; ctx.stroke();
++    const km = 1000 * k;
++    if (km > 20 && km < W - 60) {
++      const bx = 16, by = H - 22;
++      ctx.strokeStyle = 'rgba(220,231,242,0.8)'; ctx.lineWidth = 2;
++      ctx.beginPath();
++      ctx.moveTo(bx, by); ctx.lineTo(bx + km, by);
++      ctx.moveTo(bx, by - 4); ctx.lineTo(bx, by + 4);
++      ctx.moveTo(bx + km, by - 4); ctx.lineTo(bx + km, by + 4);
++      ctx.stroke();
++      ctx.fillStyle = 'rgba(220,231,242,0.8)'; ctx.font = '11px Segoe UI, system-ui, sans-serif'; ctx.textAlign = 'left';
++      ctx.fillText('1 km', bx + km + 6, by + 4);
++    }
++  }
++
++  // ---------- input ----------
++  cv.addEventListener('wheel', (e) => {
++    e.preventDefault();
++    setZoom(zoom * Math.exp(-e.deltaY * 0.0012), e.offsetX, e.offsetY);
++  }, { passive: false });
++  cv.addEventListener('dblclick', (e) => setZoom(zoom * 1.8, e.offsetX, e.offsetY));
++  cv.addEventListener('mousedown', (e) => {
++    if (e.button === 0) { dragging = true; dragX = e.clientX; dragY = e.clientY; cv.style.cursor = 'grabbing'; }
++  });
++  addEventListener('mousemove', (e) => {
++    if (!dragging) return;
++    panX += e.clientX - dragX; panY += e.clientY - dragY;
++    dragX = e.clientX; dragY = e.clientY;
++    clampPan();
++  });
++  addEventListener('mouseup', (e) => {
++    if (e.button === 0 && dragging) { dragging = false; cv.style.cursor = 'grab'; }
++  });
++  ov.addEventListener('contextmenu', (e) => e.preventDefault()); // no OS menu over the chart
++  revealIn.onchange = () => { revealAll = revealIn.checked; };
++  zin.onclick = () => setZoom(zoom * 1.5, W / 2, H / 2);
++  zout.onclick = () => setZoom(zoom / 1.5, W / 2, H / 2);
++  closeBtn.onclick = () => hideMap();
++  addEventListener('resize', () => { if (open) resize(); });
++
++  // ---------- open / close ----------
++  function showMap() {
++    if (open) return;
++    open = true;
++    ov.classList.add('on');
++    resize();
++    zoomVal.textContent = Math.round(zoom * 100) + '%';
++    if (onToggle) onToggle(true);
++  }
++  function hideMap() {
++    if (!open) return;
++    open = false;
++    ov.classList.remove('on');
++    if (onToggle) onToggle(false);
++    fogFlush(); // persist immediately on close (debounced saves may still be pending)
++  }
++  function toggle() { if (open) hideMap(); else showMap(); }
++  function update() { if (open) draw(); }
++
++  return { toggle, close: hideMap, isOpen: () => open, update, revealAt };
++}
+\ No newline at end of file
+
+
+=== END DIFF ===
+
+Give me a verdict: SHIP or list of concrete defects with file+line. If defects, provide exact corrected code inline.

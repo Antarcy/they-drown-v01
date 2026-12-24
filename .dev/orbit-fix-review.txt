@@ -1,0 +1,127 @@
+You are reviewing a fix for a reported bug in "They Drown", a Babylon.js naval PvPvE game (plain ES modules, no build step, served by a WebSocket game server).
+
+== USER'S BUG REPORT (verbatim) ==
+"the camera dont work nothing happen when i press right clic my mlouse just stuck yjere"
+(= the right-click orbit camera does nothing; right-click feels like it "sticks" the mouse)
+
+== FEATURE INTENT ==
+Hold the RIGHT mouse button and drag to orbit/swing the follow camera around the player's ship.
+A quick right-click (no drag) should instead "inspect" (show ship info). On release the camera
+glides back to the default follow position. Left-click fires the cannon.
+
+== WHAT I CHANGED AND WHY ==
+The original orbit used mouse events (canvas mousedown / window mousemove / window mouseup) with a
+canvas-only contextmenu preventDefault. Static analysis said it looked correct, but it was NEVER
+tested with a real right-drag (my browser automation can only left-click). Two likely real-world
+causes of the complaint:
+  1) The browser/OS context menu hijacking the held right button (the "mouse stuck" feeling).
+     The old code only prevented contextmenu on the canvas element.
+  2) Mouse-event edge cases for a held right-button drag.
+
+My fix:
+  - Block contextmenu GLOBALLY (document, capture phase) so the menu can never appear anywhere.
+  - Drive the orbit with POINTER events (pointerdown/pointermove/pointerup) + setPointerCapture,
+    which is the robust modern pattern for a held-button drag and keeps the drag alive if the
+    cursor leaves the canvas.
+  - Track the pointer id (orbit.pid) and add a pointercancel reset so orbit.active can NEVER latch
+    on (which would make the camera orbit forever — the opposite "stuck" complaint).
+  - Left-click fire stays on mousedown, untouched.
+
+I could NOT test the actual right-drag with my tools (left-click only). The page loads, the game
+starts, I joined in-game, and there are no console errors — but I need YOUR eyes on the logic.
+
+== CODE: input block (main.js, after the crosshair/aim setup) ==
+```js
+const xh = document.getElementById('xh');
+let lastAim = null;
+// Right-drag orbit camera: hold the right button and drag to swing around the ship;
+// a quick right-click (no drag) still inspects. yaw/pitch glide home on release.
+const orbit = { active: false, dragged: false, pid: -1, startX: 0, startY: 0, lastX: 0, lastY: 0, yaw: 0, pitch: 0, yawT: 0, pitchT: 0 };
+let mapUI = null; // chart map (M) — created below, guarded in handlers until then
+addEventListener('mousemove', (e) => {
+  lastAim = e;
+  xh.style.left = e.clientX + 'px';
+  xh.style.top = e.clientY + 'px';
+});
+// ... (keydown/keyup/cannon HUD unchanged) ...
+// Block the browser context menu everywhere (capture phase) so a held right-button
+// drag is never hijacked by the OS menu — that "mouse stuck" feeling.
+document.addEventListener('contextmenu', (e) => e.preventDefault(), true);
+// Right-drag orbit via pointer events: setPointerCapture keeps the drag alive even if
+// the cursor leaves the canvas, and a held right button registers reliably in every
+// browser. Left-click fire stays on mousedown below (untouched).
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.button !== 2) return; // left button is handled by mousedown
+  orbit.active = true; orbit.dragged = false; orbit.pid = e.pointerId;
+  orbit.startX = orbit.lastX = e.clientX;
+  orbit.startY = orbit.lastY = e.clientY;
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+  e.preventDefault();
+});
+canvas.addEventListener('mousedown', (e) => {
+  if (e.button === 2) return; // right button is the orbit, handled by pointerdown
+  if (myShip) fire(e);
+});
+addEventListener('pointermove', (e) => {
+  if (!orbit.active) return;
+  const dx = e.clientX - orbit.lastX, dy = e.clientY - orbit.lastY;
+  orbit.lastX = e.clientX; orbit.lastY = e.clientY;
+  if (Math.abs(e.clientX - orbit.startX) + Math.abs(e.clientY - orbit.startY) > 6) orbit.dragged = true;
+  orbit.yawT -= dx * 0.005;
+  orbit.pitchT = Math.max(-0.75, Math.min(0.5, orbit.pitchT + dy * 0.004));
+});
+addEventListener('pointerup', (e) => {
+  if (!orbit.active || e.button !== 2 || e.pointerId !== orbit.pid) return;
+  orbit.active = false; orbit.pid = -1;
+  try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+  if (!orbit.dragged) inspect(e); // quick right-click = inspect
+  orbit.yawT = 0; orbit.pitchT = 0; // glide back to the follow cam
+});
+// If the browser cancels the pointer (OS gesture, etc.) the drag is over — reset so the
+// camera can never stay latched in orbit mode.
+addEventListener('pointercancel', (e) => {
+  if (!orbit.active || e.pointerId !== orbit.pid) return;
+  orbit.active = false; orbit.pid = -1;
+  orbit.yawT = 0; orbit.pitchT = 0;
+});
+```
+
+== CODE: camera basis + application inside the render loop (main.js) ==
+```js
+const camOff = new BABYLON.Vector3(0, 105, -80);
+// Orbit camera basis derived from the default follow offset (spherical around the ship):
+// R = distance, E0 = elevation, A0 = azimuth. yaw/pitch offsets rotate this basis.
+const ORBIT_R = camOff.length();
+const ORBIT_E0 = Math.asin(camOff.y / ORBIT_R);
+const ORBIT_A0 = Math.atan2(camOff.x, camOff.z);
+// ... inside loop(): px, pz are the ship's world position ...
+  // Right-drag orbit: smoothly swing the follow offset around the ship; glide home on release.
+  const oK = Math.min(1, dt * 10);
+  orbit.yaw += (orbit.yawT - orbit.yaw) * oK;
+  orbit.pitch += (orbit.pitchT - orbit.pitch) * oK;
+  const oE = Math.max(0.12, Math.min(1.45, ORBIT_E0 + orbit.pitch));
+  const oA = ORBIT_A0 + orbit.yaw;
+  const oX = ORBIT_R * Math.cos(oE) * Math.sin(oA);
+  const oZ = ORBIT_R * Math.cos(oE) * Math.cos(oA);
+  const oY = ORBIT_R * Math.sin(oE);
+  camera.position.set(
+    px + oX + loop.lead.x + (Math.random() - 0.5) * sh,
+    oY,
+    pz + oZ + loop.lead.z + (Math.random() - 0.5) * sh
+  );
+  camera.setTarget(new BABYLON.Vector3(px + loop.lead.x * 0.5, 0, pz + loop.lead.z * 0.5));
+```
+camera is a BABYLON.FreeCamera created with NO attachControl() call (no Babylon input interference).
+
+== YOUR TASK ==
+1) Verify the pointer-event orbit logic is correct and will actually rotate the camera on a real
+   right-drag. Trace the event flow (pointerdown -> pointermove -> pointerup) and the render-loop
+   application. Is there ANY reason the camera would not move on right-drag?
+2) Check the pointer-capture + pid + pointercancel handling for correctness and any way orbit.active
+   could latch on (camera stuck orbiting) or the drag could die early.
+3) Confirm left-click fire is not broken by the mousedown/pointerdown split.
+4) Confirm the global contextmenu block doesn't break anything else (e.g. the chart map, buttons).
+5) If you see ANY bug, risk, or improvement, say so precisely. If it's good, say SHIP.
+
+Be rigorous — the user is frustrated and this is the second report. Give a clear verdict: SHIP or
+list of required changes.

@@ -3,9 +3,47 @@ export const MAP = {
   R: 7800,                 // triangle circumradius (m) — big map for 3000+ players (~160 km²)
   CHUNK: 256,              // streaming chunk size (m)
   ISLAND_R: 150,           // starter island radius
-  SAFE_R: 520,             // beginner-sea (safe zone) radius around each island
-  BEGINNER_LV: 10,         // stuck in beginner sea until this level
+  SAFE_R: 900,             // sanctuary radius around each home island (reef-guarded safe water)
+  BEGINNER_LV: 10,         // (legacy) level gate removed — the reef openings are the only gate
 };
+
+// ============================================================
+// TRADE ECONOMY — goods catalog + cargo. Every island stocks the tiers of
+// its depth zone and shallower; the deeper the water, the better the wares.
+// 1 unit = 1 box = 1 ton of hold space. Starter sloop hold = 20 boxes.
+// ============================================================
+export const GOODS = [
+  // tier 1 — Shallows staples
+  { id: 0, name: 'Oak Timber',   tier: 1, base: 12 },
+  { id: 1, name: 'Hemp Cloth',   tier: 1, base: 16 },
+  { id: 2, name: 'Salt Fish',    tier: 1, base: 10 },
+  { id: 3, name: 'Iron Ingot',   tier: 1, base: 22 },
+  // tier 2 — Patrol Waters
+  { id: 4, name: 'Spices',       tier: 2, base: 48 },
+  { id: 5, name: 'Dark Rum',     tier: 2, base: 55 },
+  { id: 6, name: 'Fine Canvas',  tier: 2, base: 42 },
+  { id: 7, name: 'Silver Ore',   tier: 2, base: 66 },
+  // tier 3 — Deep Waters
+  { id: 8, name: 'Silk Bolts',   tier: 3, base: 130 },
+  { id: 9, name: 'Exotic Dyes',  tier: 3, base: 150 },
+  { id: 10, name: 'Cut Gems',    tier: 3, base: 190 },
+  { id: 11, name: 'Whale Oil',   tier: 3, base: 110 },
+  // tier 4 — The Abyss
+  { id: 12, name: 'Black Pearls',    tier: 4, base: 420 },
+  { id: 13, name: 'Ancient Relics',  tier: 4, base: 520 },
+  { id: 14, name: 'Kraken Ink',      tier: 4, base: 480 },
+  { id: 15, name: 'Star Metal',      tier: 4, base: 600 },
+];
+export const CARGO_CAP = 20; // starter sloop hold: 20 boxes (20 t)
+
+// Buy price at an island (base × the island's own price modifier)
+export function buyPrice(g, island) { return Math.round(GOODS[g].base * (island.priceMod || 1)); }
+// Sell price in a depth zone — deeper water pays more for goods, especially
+// low-tier staples that are scarce down there (the trade loop).
+export function sellPrice(g, zone) {
+  const t = GOODS[g].tier;
+  return Math.round(GOODS[g].base * (1 + 0.6 * Math.max(0, zone - (t - 1))));
+}
 
 // Rounded-triangle vertices: top = Crown, bottom-left = Company, bottom-right = Choir
 export const VERTS = [
@@ -24,8 +62,37 @@ export const FACTIONS = [
 export const ISLANDS = VERTS.map((v, i) => {
   const d = Math.hypot(v.x, v.z);
   const k = (d - 420) / d;
-  return { x: v.x * k, z: v.z * k, r: MAP.ISLAND_R, faction: i };
+  return { x: v.x * k, z: v.z * k, r: MAP.ISLAND_R, faction: i, name: ['Crownhold', 'Company Cove', "Choir's Cradle"][i] };
 });
+
+// Point sitting exactly at triDist d: on the edge of the similar triangle
+// offset inward by d (inradius 3900-d, same orientation), at fraction f along
+// edge e. Guarantees the port lands in the intended depth band.
+function portAt(d, e, f) {
+  const k = (3900 - d) / 3900;
+  const a = { x: VERTS[e].x * k, z: VERTS[e].z * k };
+  const b = { x: VERTS[(e + 1) % 3].x * k, z: VERTS[(e + 1) % 3].z * k };
+  return { x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f };
+}
+
+// Trade ports — two per depth band (zone assigned from layerAt at the bottom
+// of this file). Deeper ports stock better wares.
+const PORT_DEFS = [
+  [500,  0, 0.50, "Gull's Rest"],
+  [500,  1, 0.35, 'Driftwood Key'],
+  [1450, 0, 0.30, 'Corsair Anchorage'],
+  [1450, 1, 0.60, 'Saltpenny Cove'],
+  [1450, 2, 0.45, "Widow's Watch"],
+  [2450, 0, 0.60, 'The Silent Market'],
+  [2450, 1, 0.25, "Serpent's Bazaar"],
+  [2450, 2, 0.70, 'Drowned Exchange'],
+  [3300, 0, 0.40, 'Abyssal Court'],
+  [3300, 2, 0.55, 'The Last Harbor'],
+];
+for (const [d, e, f, name] of PORT_DEFS) {
+  const p = portAt(d, e, f);
+  ISLANDS.push({ x: p.x, z: p.z, r: 110, faction: -1, name });
+}
 
 // Deterministic scattered rocks (for foam rings + cover)
 export function rocks() {
@@ -37,6 +104,7 @@ export function rocks() {
     const x = Math.cos(a) * r, z = Math.sin(a) * r * 0.8;
     if (!inTriangle(x, z, 140)) continue;
     if (ISLANDS.some((p) => Math.hypot(p.x - x, p.z - z) < p.r + 220)) continue;
+    if (inSanctuary(x, z)) continue; // keep the sanctuary water clear
     out.push({ x, z, r: 8 + rnd() * 22 });
   }
   return out;
@@ -77,8 +145,127 @@ export function xpForLevel(lv) { return lv * lv * 100; }
 // normal. cone = half-angle (deg) from the side normal; range in meters.
 export const CANNONS = [
   { id: 'falconet',  name: 'Falconet',  cone: 10, range: 300, dmg: 5,  reload: 1800, recoil: 0.15 },
-  { id: 'long',      name: 'Long Gun',  cone: 18, range: 240, dmg: 8,  reload: 2500, recoil: 0.24 },
-  { id: 'carronade', name: 'Carronade', cone: 32, range: 160, dmg: 14, reload: 4000, recoil: 0.40 },
+  { id: 'long',      name: 'Long Gun',  cone: 18, range: 240, dmg: 8,  reload: 3000, recoil: 0.24 }, // default — 3s reload
+  { id: 'carronade', name: 'Carronade', cone: 32, range: 160, dmg: 14, reload: 4000, recoil:0.40 },
+];
+export const DEFAULT_CANNON = 1; // Long Gun — the auto-attack / default shot
+
+// Number of cannons a ship owns at a given level (drives broadside volley + recoil swing)
+export function cannonCount(lv) { return Math.min(4, 1 + Math.floor(lv / 5)); }
+
+// ============================================================
+// DEPTH LAYERS — triangular bands measured by triDist (distance to the
+// triangle border, positive inside). The closer to the middle of the map the
+// deeper and harder. Each of the 3 sides shares the same band, so the whole
+// coast is "The Shallows" and the heart of the triangle is "The Abyss".
+// Bands are EQUAL WIDTH (975 m each — "same size from everyone"); the deeper
+// the band, the harder the water and the better the ports' wares.
+// Inradius = R/2 = 3900, so the Abyss is a central triangle (triDist 2925+).
+// ============================================================
+export const LAYERS = [
+  { id: 0, key: 'shallows', name: 'The Shallows',  min: 0,    max: 975,  pveLv: [1, 3],  loot: 1.0, color: '#3fb950', desc: 'Starter waters — reef-guarded sanctuaries and rookie corsairs' },
+  { id: 1, key: 'patrols',  name: 'Patrol Waters', min: 975,  max: 1950, pveLv: [4, 6],  loot: 1.5, color: '#4fc3f7', desc: 'Patrol sloops and sharks cruise these lanes' },
+  { id: 2, key: 'deep',     name: 'Deep Waters',   min: 1950, max: 2925, pveLv: [7, 10], loot: 2.5, color: '#9b5de5', desc: 'Serpents, squid and elite privateers' },
+  { id: 3, key: 'abyss',    name: 'The Abyss',     min: 2925, max: Infinity, pveLv: [10, 14], loot: 4.0, color: '#f85149', desc: "The Kraken's lair — the heart of the map" },
+];
+
+// Which depth layer a position is in (0 = Shallows … 3 = Abyss)
+export function layerAt(x, z) {
+  const d = triDist(x, z);
+  for (let i = 0; i < LAYERS.length; i++) if (d < LAYERS[i].max) return i;
+  return LAYERS.length - 1;
+}
+
+// Safe = inside a faction sanctuary (reef-guarded home water, no spawns, no PvP)
+export function inSanctuary(x, z) {
+  for (let f = 0; f < 3; f++) if (distToHome(f, x, z) < MAP.SAFE_R) return true;
+  return false;
+}
+export function isSafe(x, z) { return inSanctuary(x, z); }
+
+// ============================================================
+// REEF — a ring of coral rock around every sanctuary with 1-2 openings
+// (gaps) you can sail through. The reef is the only gate out of the starter
+// water: ships cannot cross the ring except at an opening.
+// ============================================================
+export const REEF = { r: 1000, half: 70, gapHalf: 0.14 }; // ring radius / half-width / gap half-angle
+
+// The two opening angles of a faction's reef ring: one toward the map centre,
+// one along the coast. Deterministic — same for every client and the server.
+export function reefOpenings(f) {
+  const p = ISLANDS[f];
+  const a0 = Math.atan2(-p.z, -p.x); // toward the centroid
+  return [a0, a0 + Math.PI / 2];
+}
+
+function angDist(a, b) { let d = Math.abs(a - b); return d > Math.PI ? 2 * Math.PI - d : d; }
+
+// True if (x,z) sits inside one of the reef openings (passable water)
+export function reefGap(x, z) {
+  for (let f = 0; f < 3; f++) {
+    const p = ISLANDS[f];
+    const d = Math.hypot(x - p.x, z - p.z);
+    if (Math.abs(d - REEF.r) > REEF.half + 40) continue;
+    const a = Math.atan2(z - p.z, x - p.x);
+    for (const g of reefOpenings(f)) if (angDist(a, g) < REEF.gapHalf) return true;
+  }
+  return false;
+}
+
+// True if (x,z) is inside the reef band and NOT in an opening → impassable
+export function reefBlock(x, z) {
+  for (let f = 0; f < 3; f++) {
+    const p = ISLANDS[f];
+    const d = Math.hypot(x - p.x, z - p.z);
+    if (d > REEF.r - REEF.half && d < REEF.r + REEF.half && !reefGap(x, z)) return true;
+  }
+  return false;
+}
+
+// Deterministic coral rocks forming the reef rings (client streams + renders
+// them; the collision above is the band test, the rocks are the visual).
+export function reefRocks() {
+  const out = [];
+  let s = 987654321;
+  const rnd = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  for (let f = 0; f < 3; f++) {
+    const p = ISLANDS[f];
+    const gaps = reefOpenings(f);
+    const n = 72;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + rnd() * 0.04;
+      let skip = false;
+      for (const g of gaps) if (angDist(a, g) < REEF.gapHalf + 0.035) skip = true;
+      if (skip) continue;
+      const rr = REEF.r + (rnd() - 0.5) * REEF.half;
+      out.push({ x: p.x + Math.cos(a) * rr, z: p.z + Math.sin(a) * rr, r: 10 + rnd() * 20, reef: 1 });
+    }
+  }
+  return out;
+}
+
+// ============================================================
+// MAIN QUEST LINE — built around the depth layers. Sequential; the server
+// tracks { qIdx, qProgress } per player. Rewards unlock skills / gold.
+// ============================================================
+export const QUESTS = [
+  { id: 0, key: 'first_tides',  title: 'First Tides',     desc: 'Sail beyond the Shallows into the Patrol Waters.',            type: 'reachLayer', layer: 1,                    reward: { gold: 50 } },
+  { id: 1, key: 'pirate_bounty',title: 'Pirate Bounty',   desc: 'Sink 5 enemy ships in the deeper waters.',                    type: 'kill',       count: 5,                    reward: { gold: 100, unlockSkill: 2 } },
+  { id: 2, key: 'into_the_deep',title: 'Into the Deep',   desc: 'Push on and reach the Deep Waters.',                         type: 'reachLayer', layer: 2,                    reward: { gold: 200 } },
+  { id: 3, key: 'serpent_hunt', title: 'Serpent Hunt',    desc: 'Slay a sea serpent prowling the Deep Waters.',                type: 'killKind',   kind: 'serpent', count: 1,    reward: { gold: 300, unlockSkill: 3 } },
+  { id: 4, key: 'heart_abyss',  title: 'Heart of the Abyss', desc: 'Reach the Abyss and slay the Kraken at its heart.',        type: 'killKind',   kind: 'kraken',  count: 1,    reward: { gold: 1000, unlockSkill: 5, title: 'Kraken Slayer' } },
+];
+
+// ============================================================
+// SKILLS — bottom toolbar, keys 1-5. Slot 1 = auto-attack (default cannon).
+// cd in ms (server-authoritative). unlock: 0 = always, number = level, 'q2'/'q3'/'q5' = quest reward.
+// ============================================================
+export const SKILLS = [
+  { id: 1, key: 'auto',      name: 'Auto-Attack', icon: '⚔', desc: 'Automatically fire your cannon at enemies in range.',        cd: 0,     unlock: 0 },
+  { id: 2, key: 'broadside', name: 'Broadside',   icon: '💥', desc: 'Fire every cannon you own in one volley.',                   cd: 15000, unlock: 'q2' },
+  { id: 3, key: 'repair',    name: 'Repair',      icon: '🔧', desc: 'Patch 30% of your hull back together.',                      cd: 25000, unlock: 'q3' },
+  { id: 4, key: 'fillsail',  name: 'Full Sail',   icon: '⛵', desc: 'Catch a gust — +40% speed for 6 seconds.',                   cd: 20000, unlock: 8 },
+  { id: 5, key: 'deep',      name: 'The Deep Calls', icon: '🐙', desc: '??? — a power earned only from the Kraken.',              cd: 0,     unlock: 'q5' },
 ];
 
 // Points of sail — polar table ported from tides-of-fortune (angle off the
@@ -106,3 +293,16 @@ export function effFromCos(cosT) {
   }
   return T[T.length - 1][1];
 }
+
+// ============================================================
+// Attach economy data to every island (needs LAYERS, so this runs last):
+// zone = the depth band the island sits in; goods = every tier up to
+// zone+1 (deeper ports stock better wares); priceMod = the island's own
+// buy-price modifier (0.85 – 1.25), deterministic per island.
+// ============================================================
+ISLANDS.forEach((p, i) => {
+  p.zone = layerAt(p.x, p.z);
+  p.priceMod = 0.85 + ((i * 37) % 41) / 100;
+  const maxTier = Math.min(4, p.zone + 1);
+  p.goods = GOODS.filter((g) => g.tier <= maxTier).map((g) => g.id);
+});

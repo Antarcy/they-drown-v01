@@ -39,7 +39,13 @@ async function loadGLB(scene, file) {
   for (const root of roots) {
     try {
       const res = await BABYLON.SceneLoader.ImportMeshAsync('', root, file, scene);
-      if (res.meshes && res.meshes.length) return res.meshes;
+      if (!res.meshes || !res.meshes.length) continue;
+      // Keep the GLB node hierarchy intact: return the top-level nodes (those
+      // with no parent) so node transforms (mast / boom / cargo pivots) are
+      // preserved. Re-parenting the flat mesh list instead drops those
+      // transforms and sinks masts/sails through the hull.
+      const tops = [...res.meshes, ...(res.transformNodes || [])].filter((n) => !n.parent);
+      return tops.length ? tops : res.meshes;
     } catch (e) { /* try next root */ }
   }
   return null;
@@ -71,11 +77,72 @@ export async function preloadSloop(scene) {
   return wrap;
 }
 
+// ============================================================
+// ENEMY / MONSTER MODELS — ty code (sent by the server in snap `ty`) maps to a
+// GLB + presentation. ty 0 = the player sloop (handled by buildSloop). Ships
+// ride with a real draft; monsters float low / sit mostly submerged. `len` is
+// the target hull length in metres; `yBottom` is the world-y the model's lowest
+// point rests at (negative = below the waterline).
+// ============================================================
+export const TY_MODELS = {
+  1:  { file: 'small-fishing-boat',     len: 9,  yBottom: -0.30 },
+  2:  { file: 'pirate-ship',            len: 15, yBottom: -0.40 },
+  3:  { file: 'two-masted-schooner',    len: 14, yBottom: -0.35 },
+  4:  { file: 'wooden-sailing-galleon', len: 19, yBottom: -0.50 },
+  5:  { file: 'viking-longship',        len: 13, yBottom: -0.30 },
+  6:  { file: 'dragon-boat',            len: 14, yBottom: -0.35 },
+  10: { file: 'great-white-shark',      len: 7,  yBottom: -1.40 },
+  11: { file: 'kraken-sea-monster',     len: 26, yBottom: -3.00, boss: true },
+  12: { file: 'sea-serpent-monster',    len: 20, yBottom: -2.20 },
+  13: { file: 'giant-squid',            len: 14, yBottom: -2.00 },
+};
+
+const tyTpl = new Map();   // ty -> Promise<TransformNode|null> (in-flight / resolved)
+const tyReady = new Map(); // ty -> resolved root (set once the template finishes loading)
+
+// Load (and cache) one ty template, scaled to its target length and seated at
+// its draft / submersion. Same recipe as preloadSloop so every model shares the
+// assetgen convention (Y-up, bow +Z, origin at the waterline).
+export function loadTyModel(scene, ty) {
+  const cfg = TY_MODELS[ty];
+  if (!cfg) return Promise.resolve(null);
+  if (tyTpl.has(ty)) return tyTpl.get(ty);
+  const p = (async () => {
+    const meshes = await loadGLB(scene, cfg.file + '.glb');
+    if (!meshes) return null;
+    const wrap = new BABYLON.TransformNode('ty' + ty, scene);
+    const inner = new BABYLON.TransformNode('tyInner', scene);
+    inner.parent = wrap;
+    for (const m of meshes) m.parent = inner;
+    let b = boundsOf(wrap);
+    const size = b.max.subtract(b.min);
+    const s = cfg.len / Math.max(size.x, size.z, 0.001);
+    inner.scaling.setAll(s);
+    b = boundsOf(wrap);
+    const c = b.min.add(b.max).scale(0.5);
+    inner.position.set(-c.x * s, cfg.yBottom - b.min.y, -c.z * s);
+    return wrap;
+  })().then((root) => { if (root) tyReady.set(ty, root); return root; }).catch(() => null);
+  tyTpl.set(ty, p);
+  return p;
+}
+
+// Warm every enemy/monster model at boot so first sight is instant (called by
+// main.js before the socket connects). Failures degrade to the sloop per-ty.
+export async function preloadAllModels(scene) {
+  await Promise.all(Object.keys(TY_MODELS).map((k) => loadTyModel(scene, +k)));
+}
+
 // Deep-clone a node hierarchy, sharing geometry + materials (Mesh.clone does
 // that); TransformNodes are rebuilt with copied local transforms.
 function cloneNode(src, parent, scene) {
   if (src instanceof BABYLON.Mesh) {
-    return src.clone(src.name + '_c', parent, true);
+    // doNotCloneChildren=true keeps geometry shared, but glTF roots can be
+    // geometry-less Meshes whose hull hangs off as a child — recurse manually
+    // so those children survive the clone (otherwise the ship is invisible).
+    const c = src.clone(src.name + '_c', parent, true);
+    for (const child of src.getChildren()) cloneNode(child, c, scene);
+    return c;
   }
   const n = new BABYLON.TransformNode(src.name + '_c', scene);
   n.parent = parent;
@@ -179,6 +246,52 @@ export function buildSloop(scene, factionId) {
 
   g.userData = { sail, flag };
   return g;
+}
+
+// Build the right model for a network entity by its ty code. ty 0 (and any
+// unknown ty) = the player sloop. Enemy/monster models are cloned from the
+// preloaded templates; if one hasn't resolved yet we fall back to the sloop.
+export function buildEntityModel(scene, ty, factionId) {
+  if (!ty || !TY_MODELS[ty]) return buildSloop(scene, factionId);
+  const root = tyReady.get(ty);
+  if (root) {
+    const g = new BABYLON.TransformNode('ship', scene);
+    cloneNode(root, g, scene);
+    return g;
+  }
+  return buildSloop(scene, factionId); // template still loading — graceful placeholder
+}
+
+// Enemy healthbar: two yaw-billboarded planes (dark backing + coloured fill)
+// that sit above the hull. The fill scales from its left edge; the colour lerps
+// red (low) → green (full). Mirrors the name-tag billboarding so it reads from
+// the top-down camera.
+function makeHealthBar(scene, width = 3.6, height = 0.44) {
+  const root = new BABYLON.TransformNode('hpbar', scene);
+  const bgMat = new BABYLON.StandardMaterial('hpbgMat', scene);
+  bgMat.disableLighting = true;
+  bgMat.emissiveColor = new BABYLON.Color3(0.03, 0.05, 0.08);
+  bgMat.alpha = 0.72;
+  bgMat.backFaceCulling = false;
+  const bg = BABYLON.MeshBuilder.CreatePlane('hpbg', { width, height, sideOrientation: BABYLON.Mesh.DOUBLESIDE }, scene);
+  bg.material = bgMat; bg.parent = root; bg.isPickable = false;
+  const fillMat = new BABYLON.StandardMaterial('hpfillMat', scene);
+  fillMat.disableLighting = true;
+  fillMat.backFaceCulling = false;
+  const fill = BABYLON.MeshBuilder.CreatePlane('hpfill', { width, height: height * 0.6, sideOrientation: BABYLON.Mesh.DOUBLESIDE }, scene);
+  fill.material = fillMat; fill.parent = root; fill.position.z = -0.02; fill.isPickable = false;
+  const RED = new BABYLON.Color3(0.87, 0.17, 0.13);
+  const GREEN = new BABYLON.Color3(0.25, 0.83, 0.31);
+  return {
+    root, bg, fill, bgMat, fillMat,
+    set(ratio) {
+      const r = Math.max(0, Math.min(1, ratio));
+      fill.scaling.x = Math.max(0.0001, r);
+      fill.position.x = -width / 2 * (1 - r); // pin the left edge so it drains right→left
+      BABYLON.Color3.LerpToRef(RED, GREEN, r, fillMat.emissiveColor);
+    },
+    fade(a) { bgMat.alpha = 0.72 * a; fillMat.alpha = a; },
+  };
 }
 
 // Name tag: DynamicTexture plane, yaw-billboarded toward the camera each frame
@@ -326,17 +439,24 @@ export function createWake(scene) {
 
 export class ShipNet {
   constructor(scene) { this.scene = scene; this.map = new Map(); }
-  snap(id, x, z, h, f, lv, ty, n, sp) {
+  snap(id, x, z, h, f, lv, ty, n, sp, hp, hm) {
     let s = this.map.get(id);
     if (!s) {
-      const g = buildSloop(this.scene, f);
+      const g = buildEntityModel(this.scene, ty, f);
       s = { g, buf: [], last: null, wake: createWake(this.scene) };
       if (n) { s.tag = makeTag(this.scene, n); }
+      // Enemy healthbar (ty >= 1). The player sloop (ty 0) never gets one.
+      if (ty >= 1) {
+        s.hpbar = makeHealthBar(this.scene);
+        s.hp = hp; s.hpMax = hm || hp;
+        try { const b = boundsOf(g); s.hpY = Math.max(4, b.max.y + 2); } catch (_) { s.hpY = 12; }
+      }
       this.map.set(id, s);
     }
     s.buf.push({ t: performance.now(), x, z, h, sp });
     if (s.buf.length > 12) s.buf.shift(); // vC: allocation-light interp buffer
     s.lv = lv; s.ty = ty;
+    if (s.hpbar) { s.hp = hp; s.hpMax = hm || hp; }
   }
   remove(id) {
     const s = this.map.get(id);
@@ -346,6 +466,10 @@ export class ShipNet {
     s.g.dispose();
     if (s.wake) { s.wake.mesh.dispose(); } // per-ship wake ribbon (Deep QC SH2)
     if (s.tag) { s.tag.material.diffuseTexture?.dispose(); s.tag.material.dispose(); s.tag.dispose(); }
+    if (s.hpbar) {
+      s.hpbar.bgMat.dispose(); s.hpbar.fillMat.dispose();
+      s.hpbar.bg.dispose(); s.hpbar.fill.dispose(); s.hpbar.root.dispose();
+    }
     this.map.delete(id);
   }
   update(now, waveFn, camPos, vis) {
@@ -374,6 +498,14 @@ export class ShipNet {
           s.tag.position.set(x, 17, z);
           s.tag.rotation.y = Math.atan2(camPos.x - x, camPos.z - z);
           s.tag.material.alpha = Math.max(0, Math.min(1, 1.3 - dCam / 700));
+        }
+        if (s.hpbar) {
+          const a = Math.max(0, Math.min(1, 1.3 - dCam / 700));
+          s.hpbar.root.position.set(x, s.hpY || 12, z);
+          s.hpbar.root.rotation.y = Math.atan2(camPos.x - x, camPos.z - z);
+          s.hpbar.set(s.hpMax > 0 ? (s.hp || 0) / s.hpMax : 1);
+          s.hpbar.fade(a);
+          s.hpbar.root.setEnabled(dCam <= 900 && a > 0.02);
         }
       }
       if (s.wake) {

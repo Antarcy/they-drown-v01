@@ -135,18 +135,10 @@ export function buildWorld(scene) {
   border.alpha = 0.9;
   border.isPickable = false;
 
-  // --- safe-zone arcs (green, like the drawing) ---
-  for (const isl of ISLANDS) {
-    const c = [];
-    for (let k = 0; k <= 64; k++) {
-      const a = (k / 64) * Math.PI * 2;
-      c.push(new BABYLON.Vector3(isl.x + Math.cos(a) * MAP.SAFE_R, 1.2, isl.z + Math.sin(a) * MAP.SAFE_R));
-    }
-    const arc = BABYLON.MeshBuilder.CreateLines('safeArc', { points: c }, scene);
-    arc.color = BABYLON.Color3.FromHexString('#2e8b57');
-    arc.alpha = 0.75;
-    arc.isPickable = false;
-  }
+  // M1 visual pass: the whisper-faint white L0/L1 boundary line was removed —
+  // LinesMesh ignores scene fog, so at distance it read as a debug artifact
+  // streaking across the horizon (see docs/shots/baseline-03-horizon.png).
+  // Zone messaging stays on the HUD badge, zone toasts and the chart map.
 
   return { streamRocks };
 }

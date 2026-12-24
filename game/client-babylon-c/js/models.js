@@ -13,13 +13,26 @@
 export const MODEL_QUALITY =
   (new URLSearchParams(location.search).get('q')) || 'full';
 
+// Real mint.gg CC0 filenames on disk (assets/models/full/<name>.glb). Kept in
+// sync with the showroom (viewer.html) and ships.js TY_MODELS so every registry
+// points at files that actually exist.
 export const ASSET_CATEGORIES = {
-  ships: ['sloop', 'brig', 'galleon', 'ghostship', 'raft', 'longboat'],
-  monsters: ['kraken', 'serpent', 'leviathan', 'drowned_brute', 'siren', 'crab', 'ghost_shark'],
-  crew: ['sailor', 'captain', 'gunner', 'navigator', 'bosun'],
-  props: ['cannon', 'barrel', 'crate', 'chest', 'wheel', 'lantern', 'anchor',
-    'flag', 'flag_red', 'rock', 'palm', 'oar', 'telescope', 'bell',
-    'cannonballs', 'rope', 'buoy', 'crowsnest', 'treasure'],
+  ships: [
+    'small-fishing-boat', 'small-sailing-dinghy', 'pirate-rowboat', 'survival-wooden-raft',
+    'caravel-sailing-ship', 'medieval-cog-ship', 'two-masted-schooner', 'chinese-junk-ship',
+    'wooden-sailing-galleon', 'three-masted-tall-ship', 'large-sailing-yacht', 'blue-hull-sailing-yacht',
+    'pirate-ship', 'low-poly-pirate-ship', 'viking-longship', 'dragon-boat', 'shipwreck',
+  ],
+  monsters: [
+    'great-white-shark', 'megalodon-shark', 'hammerhead-shark', 'loch-ness-monster',
+    'sea-serpent-monster', 'tentacled-sea-monster', 'giant-squid', 'kraken-tentacle', 'kraken-sea-monster',
+  ],
+  crew: ['skeleton-pirate', 'ghost-character', 'shark-pirate', 'pirate-shark-warrior'],
+  props: [
+    'palm-tree', 'pirate-island-hideout', 'abandoned-lighthouse', 'wooden-treasure-chest',
+    'pirate-gold-chest', 'pirate-flag', 'ship-cannon', 'old-iron-cannon', 'limestone-boulder',
+    'weathered-boulder', 'lateral-sea-marker-buoy',
+  ],
 };
 
 export const ALL_ASSETS = Object.values(ASSET_CATEGORIES).flat();
@@ -46,7 +59,13 @@ function boundsOf(root) {
 
 // Deep-clone a node hierarchy sharing geometry + materials.
 function cloneNode(src, parent, scene) {
-  if (src instanceof BABYLON.Mesh) return src.clone(src.name + '_c', parent, true);
+  if (src instanceof BABYLON.Mesh) {
+    // glTF roots can be geometry-less Meshes with the real geometry as
+    // children — clone() with doNotCloneChildren=true would drop them.
+    const c = src.clone(src.name + '_c', parent, true);
+    for (const child of src.getChildren()) cloneNode(child, c, scene);
+    return c;
+  }
   const n = new BABYLON.TransformNode(src.name + '_c', scene);
   n.parent = parent;
   n.position.copyFrom(src.position);

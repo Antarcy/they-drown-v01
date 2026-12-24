@@ -47,8 +47,25 @@
   .srow label{flex:0 0 88px;opacity:.85}
   .srow input[type=range]{flex:1;accent-color:#c9a227}
   .srow span{width:40px;text-align:right;opacity:.8}
-  #cannonHud{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);z-index:5;background:#00000077;border:1px solid #ffffff2a;border-radius:14px;padding:5px 14px;font-size:12px;pointer-events:none;white-space:nowrap}
-  @media (max-width:640px){#cannonHud{transform:translateX(-50%) translateY(-60px)}}
+  /* skill bar (bottom toolbar, keys 1-5) */
+  #skillbar{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);z-index:6;display:flex;gap:8px;pointer-events:auto}
+  .skill{position:relative;width:58px;height:58px;border-radius:10px;background:#0b1c2cdd;border:1px solid #ffffff33;cursor:pointer;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;transition:border-color .15s,box-shadow .15s;user-select:none}
+  .skill:hover{border-color:#c9a22799}
+  .skill.active{border-color:#37b24d;box-shadow:0 0 14px #37b24d66}
+  .skill .skkey{position:absolute;top:3px;left:6px;font-size:10px;font-weight:700;color:#c9a227;opacity:.9;z-index:2}
+  .skill .skicon{font-size:22px;line-height:1;margin-top:7px}
+  .skill .skname{font-size:8px;opacity:.75;margin-top:3px;text-align:center;line-height:1.1;max-width:54px}
+  .skill .skcd{position:absolute;left:0;right:0;top:0;height:0%;background:#000000b0;pointer-events:none;z-index:1}
+  .skill .skcdtext{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:17px;font-weight:700;color:#fff;text-shadow:0 1px 3px #000;pointer-events:none;z-index:2}
+  .skill .sklock{position:absolute;inset:0;display:none;align-items:center;justify-content:center;font-size:18px;background:#000000a0;pointer-events:none;z-index:3}
+  .skill.locked .sklock{display:flex}
+  .skill.locked .skicon,.skill.locked .skname{opacity:.35}
+  /* quest tracker (top-left, under the player card) */
+  #quest{position:fixed;top:104px;left:16px;z-index:5;display:none;background:#00000088;border:1px solid #c9a22744;border-radius:10px;padding:8px 12px;max-width:252px;pointer-events:none}
+  #quest .qhead{font-size:10px;letter-spacing:1.5px;color:#c9a227;font-weight:700}
+  #quest .qtitle{font-size:14px;font-weight:700;margin-top:2px}
+  #quest .qdesc{font-size:11px;opacity:.8;margin-top:2px;line-height:1.35}
+  @media (max-width:640px){#skillbar{transform:translateX(-50%) scale(.85);transform-origin:bottom center}}
   /* vC perf chip (F3 toggles) */
   #perfChip{position:fixed;top:150px;right:16px;z-index:8;display:none;background:#000000aa;border:1px solid #ffffff2a;border-radius:8px;padding:6px 10px;font-size:11px;font-family:Consolas,monospace;color:#9ecbff;pointer-events:none;text-align:right;line-height:1.6}
   #perfChip.on{display:block}
@@ -80,6 +97,22 @@
   #mapBar button:hover{background:#16324c}
   #mapBar label{display:flex;gap:5px;align-items:center;cursor:pointer;opacity:.9;user-select:none}
   #mapBar input{accent-color:#c9a227;width:15px;height:15px;cursor:pointer}
+  #mapBar button.wide{width:auto;padding:0 10px;font-size:11px;letter-spacing:1px}
+  #mapMkts{position:absolute;top:12px;right:14px;bottom:44px;z-index:3;width:330px;display:none;flex-direction:column;background:#08131fee;border:1px solid #ffffff2a;border-radius:12px;overflow:hidden}
+  #mapMkts.on{display:flex}
+  #mapMktsHead{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #ffffff22}
+  #mapMktsHead b{color:#c9a227;letter-spacing:2px;font-size:13px}
+  #mapMktsSearch{flex:1;min-width:0;background:#0b1c2c;border:1px solid #ffffff33;color:#e8eef5;border-radius:6px;padding:5px 8px;font-size:12px;outline:none}
+  #mapMktsSearch:focus{border-color:#c9a22799}
+  #mapMktsClose{background:#0b1c2c;border:1px solid #ffffff33;color:#e8eef5;border-radius:6px;width:22px;height:22px;cursor:pointer;font-size:12px;line-height:1;padding:0}
+  #mapMktsList{flex:1;overflow-y:auto;padding:10px 12px}
+  .mk-card{background:#0b1c2c99;border:1px solid #ffffff1e;border-radius:8px;padding:8px 10px;margin-bottom:8px}
+  .mk-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:4px}
+  .mk-name{font-weight:700;font-size:13px;color:#ffe9a8}
+  .mk-zone{font-size:10px;opacity:.7;white-space:nowrap}
+  .mk-row{display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:1px 0;opacity:.92}
+  .mk-price{color:#9ecbff;white-space:nowrap}
+  .mk-empty{opacity:.7;font-size:12px;text-align:center;padding:12px}
   #mapHint{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:2;background:#00000088;border-radius:12px;padding:5px 14px;font-size:11px;opacity:.75;pointer-events:none;white-space:nowrap}
   #mapBtn{position:fixed;bottom:14px;right:200px;z-index:7;width:34px;height:34px;border-radius:50%;border:1px solid #ffffff2a;background:#00000077;color:#e8eef5;font-size:15px;cursor:pointer;line-height:1}
   #mapBtn:hover{background:#000000bb}
@@ -111,13 +144,14 @@
   <span id="wchip">— <span id="warrow">➤</span> <span id="wspd"></span></span>
   <div id="zone">—</div>
 </div>
-<div class="hud" id="bl">W/S throttle · A/D helm · crosshair side picks the cannon · SPACE / LEFT CLICK fire</div>
+<div class="hud" id="bl">W/S throttle · A/D helm · SPACE/CLICK fire · 1-5 skills · M map</div>
 <div id="xh"><i id="xi"></i></div>
 <div id="badge" class="safe">SAFE</div>
 <div id="insp"></div>
 <div id="flash"></div>
 <div class="hud" id="toasts"></div>
-<div id="cannonHud"></div>
+<div id="quest"></div>
+<div id="skillbar"></div>
 <div id="perfChip"></div>
 <button id="gearBtn" title="Settings">⚙</button>
 <div id="setPanel">
@@ -134,7 +168,16 @@
     <button id="mapZout" title="Zoom out">−</button>
     <button id="mapZin" title="Zoom in">+</button>
     <label title="Show the whole chart (temporary — fog returns when unchecked)"><input id="mapReveal" type="checkbox"> Reveal all</label>
+    <button id="mapMktsBtn" class="wide" title="Markets — every island and the goods it sells">⚓ MARKETS</button>
     <button id="mapClose" title="Close (M / ESC)">✕</button>
+  </div>
+  <div id="mapMkts">
+    <div id="mapMktsHead">
+      <b>MARKETS</b>
+      <input id="mapMktsSearch" type="text" placeholder="Search goods… (e.g. Rum)" autocomplete="off">
+      <button id="mapMktsClose" title="Close markets">✕</button>
+    </div>
+    <div id="mapMktsList"></div>
   </div>
   <div id="mapHint">WHEEL / +− ZOOM · DRAG PAN · DBL-CLICK ZOOM IN · M OR ESC CLOSE</div>
 </div>

@@ -1,0 +1,120 @@
+DeepSeek — design validation v2 for "They Drown" (Babylon vC client + Node server). You reviewed our physics/netcode before; now a big content+systems pass. User added NEW requirements since v1 draft. Validate everything, correct me, give implementation order.
+
+=== A. NEW ASSETS (41 CC0 models from mint.gg, all verified loading in Babylon) ===
+In game/client-babylon-c/assets/models/full/:
+SHIPS: pirate-ship, low-poly-pirate-ship, wooden-sailing-galleon, three-masted-tall-ship, caravel-sailing-ship, chinese-junk-ship, medieval-cog-ship, two-masted-schooner, viking-longship, large-sailing-yacht, blue-hull-sailing-yacht, small-fishing-boat, small-sailing-dinghy, pirate-rowboat, dragon-boat, survival-wooden-raft, shipwreck
+MONSTERS: kraken-sea-monster, kraken-tentacle, giant-squid, sea-serpent-monster, tentacled-sea-monster, loch-ness-monster, megalodon-shark, great-white-shark, hammerhead-shark, pirate-shark-warrior, shark-pirate, skeleton-pirate, ghost-character
+PROPS: pirate-island-hideout, abandoned-lighthouse, palm-tree, limestone-boulder, weathered-boulder, wooden-treasure-chest, pirate-gold-chest, pirate-flag, ship-cannon, old-iron-cannon, lateral-sea-marker-buoy
+All single-mesh PBR (1 mat, 1-3 tex), Y-up, no skeletons. sloop.glb (player ship, 11 nodes, bow +Z) stays. models.js has loadAsset/spawnAsset/cloneNode registry at /client/assets/models/<q>/<name>.glb.
+
+=== B. USER'S FULL ORDER (verbatim) ===
+"work having bigger zone, the starter one to small, also, your work is to brut, make it more clean and when you do something like a limit of a zone, make it so less big green line but more transparent white or nothing just say it the end of it, also mark every zone on the map, create the shooting part of the game, the first skill gonna be the auto attack, the 3s reload time defautl canon shot, the more you got ,the more when you shoot the boat swing on each side (oposit of the shoot), make better looking island, sky, and add some model for the enemy, and some monster, or boat or special boat etc. from mint.gg or other"
+NEW: "start working with a full depth level scale mecanic by layer of the more you got to the midle the more its hard, and also its triangle, so it work a the same layer for each side, so you can build the main quest line arround that. enemy must have lifebar, we also need tool bar with the skill usable with 1 2 3 4 5 like in every game on the bottom of the screen, 1 must be the auto attack default canon we was talking about, take your time, you must deliver a very big polish product, use deepseek to help you"
+NEW: "I need a website with the asset render in it like a showroom" (viewer.html exists, upgrading to showroom: sky+water+thumbnail grid).
+
+=== C. CURRENT CODE (key excerpts) ===
+
+--- shared/world.js (full, 108 lines) ---
+MAP = { R: 7800, CHUNK: 256, ISLAND_R: 150, SAFE_R: 520, BEGINNER_LV: 10 }
+VERTS = rounded triangle: [0,-R], [-R*0.866, R*0.5], [R*0.866, R*0.5]
+FACTIONS = crown/company/choir, home 0/1/2, hull/sail/accent colors
+ISLANDS = VERTS pushed 420m inward (k=(d-420)/d), r=150
+rocks() = 320 deterministic scatter, skip near islands
+triDist(x,z) = signed distance to triangle border (positive inside) — MIN over 3 edges
+inTriangle(x,z,margin), distToHome(f,x,z), chunkKey, xpForLevel(lv)=lv*lv*100
+CANNONS = [
+  { id:'falconet', cone:10, range:300, dmg:5, reload:1800, recoil:0.15 },
+  { id:'long', cone:18, range:240, dmg:8, reload:2500, recoil:0.24 },
+  { id:'carronade', cone:32, range:160, dmg:14, reload:4000, recoil:0.40 } ]
+SAIL_POLAR + effFromCos(cosT) — sailing efficiency table.
+
+--- server.js (435 lines, Node 26, node:sqlite + ws, 15Hz tick) ---
+- players Map, sqlite persistence (name,faction,x,z,level,xp,loot,admin)
+- weather Markov chain (CALM/BREEZE/GALE/TEMPEST) broadcast 1Hz
+- enemies[]: spawnEnemy(kind) at distToHome 900-2600 from random faction home, outside SAFE_R*1.5; kinds: Wanderer(hp30,dmg4,lv2-4,loot8), Corsair(hp55,dmg8,lv5-8,loot18), Smuggler(hp40,dmg6,lv4-6,loot14,spd1.25), Privateer(hp90,dmg12,lv9-12,loot35). AI: wander/chase(<700)/shoot-back(<260, every 2.2s, 55% hit). Respawn 6-14s, cap 26.
+- tick 15Hz: player physics (throttle/rudder/sail polar/wind/triangle clamp/island+rock collision), enemy AI, combat resolution, snap broadcast 1Hz per player {t:'snap', s:[{id,x,z,h,f,lv,hp,ty,n}], px,pz,h,sp,hp,xp,loot}. Enemies sent ty:1.
+- 'fire' msg: validates range+cone+cooldown (cannon.reload), applies dmg to enemies in cone, broadcastEv shot/eshot.
+- 'hit' msg: player shoots enemy (raycast-ish dist<16), dmg, loot+xp on kill, broadcastEv sink.
+- static file server: /client/ -> client-babylon-c/, /shared/ -> shared/, .glb MIME ok.
+
+--- client main.js (584 lines) ---
+- WebGPU-first engine, FreeCamera top-down chase, FFT ocean (ocean-demo.js compiled, DO NOT EDIT) + Gerstner fallback, SkyMaterial sky, weather, ShipNet/Shots/createWake, createMap (M key), HUD (hName/hSub/hp/xp/hZone), settings panel, F3 perf chip.
+- fire(): CANNONS[cannonIdx], reload gate (cannon.reload), broadside cone clamp |sin(angleToTarget-h)|>0.55 skip, sends {t:'fire',c:idx}, recoil heel bRv += cannon.recoil * sideSign (opposite fired side), muzzle flash + sound.
+- zone HUD: distToHome <900 'Safe waters', <2600 'Patrolled waters', <5200 'Deep waters', else 'Open water — hostile'.
+- 'eshot' event: enemy shot at player, dmg + splash.
+- ShipNet.snap(id,x,z,h,f,lv,ty,n,sp) — ty received, IGNORED (all ships render sloop template).
+
+--- client world.js (155 lines) ---
+- Islands: jittered rock cone + grass top + sand ring (flat StandardMaterial).
+- rocks: thin instances streamed within 700m.
+- Border: dark red #8a1a1a alpha 0.9 CreateLines rounded triangle.
+- Safe zone: GREEN #2e8b57 alpha 0.75 CreateLines circles at SAFE_R around each island (the "big green lines" user hates).
+
+--- client map.js (263 lines) ---
+- Canvas 2D chart: triangle border, islands, rocks, fog of war (localStorage td_fog_v3, CELL 160, REVEAL_R 650), safe-zone white dashed circles, faction home rings, zoom 75%-1200%, pan.
+
+--- client ships.js (500 lines) ---
+- preloadSloop: loads sloop.glb, normalizes scale 14/max(size.x,size.z), seats keel -0.35 under waterline.
+- buildSloop(scene, factionId): clones template, applies faction hull/sail colors.
+- ShipNet: remote ship interpolation (buffer 12, 150ms delay), >900m disabled.
+- Shots: pooled cannonballs/flash/puff/splash.
+
+=== D. NEW SYSTEM: TRIANGULAR DEPTH LAYERS (replaces circular tiers) ===
+User: "full depth level scale by layer, the more you got to the middle the more it's hard, and it's a triangle, so it works the same layer for each side, so you can build the main quest line around that."
+PROPOSAL — layers = bands of triDist (distance to triangle border, positive inside). Inradius = R/2 = 3900. Islands at vertices have triDist ~210.
+LAYERS (export from shared/world.js):
+  L0 'Shallows'  triDist < 900   — starter band, SAFE (no PvE spawns), pveLv 1-3,  loot x1
+  L1 'Patrols'   900-1900        — pveLv 3-6,  loot x1.5, ships + sharks
+  L2 'Deep Water' 1900-3000      — pveLv 6-10, loot x2.5, + serpents/squid, elite ships
+  L3 'The Abyss'  triDist > 3000 — pveLv 10-14, loot x4, kraken lair at center, boss
+layerAt(x,z) -> 0..3. Each of the 3 sides shares the same band (bands parallel to edges).
+- SAFE_R concept: L0 band IS the starter zone (much bigger than 520m circle — entire coastal band). Keep SAFE_R for PvP spawn protection? Or drop SAFE_R entirely and use layerAt==0 as safe. PROPOSAL: drop SAFE_R circle; safe = L0. Enemy spawn guard: never spawn inside L0.
+- Enemy level/loot scale by layer (pveLv range above). Monsters spawn per-layer.
+- Main quest line (server-tracked per player, HUD tracker):
+  Q1 'First Tides' — sail into Patrols (reach L1). Reward: 50 gold.
+  Q2 'Pirate Bounty' — sink 5 enemy ships. Reward: 100 gold + unlock skill 2.
+  Q3 'Into the Deep' — reach L2. Reward: 200 gold.
+  Q4 'Serpent Hunt' — kill 1 sea serpent. Reward: 300 gold + unlock skill 3.
+  Q5 'The Heart of the Abyss' — reach L3 and slay the Kraken. Reward: 1000 gold + title + skill 5 unlock.
+  Quest state: { idx, progress } in players table (or memory). Server validates completion on events (layer reach, kills).
+Q: Is triDist-band layering the right reading? Quest chain scope ok (5 quests, server-tracked)? Kraken as L3 boss (hp ~600, tentacle slam, drops big loot)?
+
+=== E. SKILL BAR (keys 1-5, bottom center HUD) ===
+PROPOSAL:
+  Slot 1 AUTO-ATTACK (default, toggle, ON): auto-fires equipped cannon at nearest enemy in range+broadside cone at reload rate. Default cannon = Long Gun, reload 3000 (user: "3s reload default canon shot"). Server validates via existing fire path. Key T or click toggles; HUD chip "AUTO".
+  Slot 2 BROADSIDE (unlock: quest Q2): fires ALL owned cannons in one volley (cannonCount(lv) = min(4, 1+floor(lv/5))), each respects reload; recoil heel scales with count (user: "the more you got, the more the boat swings opposite the shoot"). Cooldown 15s.
+  Slot 3 REPAIR (unlock: quest Q4): heal 30% hull. Cooldown 25s. Server-side.
+  Slot 4 FULL SAIL (unlock: level 8): +40% speed 6s. Cooldown 20s. Server-side speed mod.
+  Slot 5 LOCKED '???' (unlock: quest Q5 kraken): placeholder, "The Deep Calls — coming with the Kraken".
+- HUD: bottom-center bar, 5 slots with icons (canvas-drawn or unicode), keybinds 1-5, cooldown radial sweep, tooltips on hover, locked = padlock + unlock hint.
+- Server: skill cooldowns authoritative per player (skillCd = {2:ts,3:ts,4:ts}); 'skill' msg {t:'skill', s:2|3|4}.
+Q: cannonCount(lv)=min(4,1+floor(lv/5)) — recoil-only scaling (swing) or also damage? User said "the more you got, the more the boat swing" — sounds visual. Propose: swing scales with count; damage stays per-cannon; broadside volley (skill 2) is where count matters mechanically (N shots).
+Q: Auto-attack client-decides + server-validates (existing fire path) — OK?
+
+=== F. ENEMY HEALTHBARS ===
+PROPOSAL: client-side billboard bar above each enemy/monster: 2 thin planes (bg dark + fill red->green by hp%), billboard Y, scale.x = hp/hpMax, hidden at full hp? No — always show for enemies. Server sends hpMax in enemy snap (add field). Monsters too.
+Q: GUI (AdvancedDynamicTexture linkWithMesh) vs raw planes? Propose raw planes (cheaper, no GUI dep).
+
+=== G. MODEL WIRING (ty codes) ===
+ty 0 player (sloop) | 1 wanderer->small-fishing-boat | 2 corsair->pirate-ship | 3 smuggler->two-masted-schooner | 4 privateer->wooden-sailing-galleon | 5 viking raider (NEW)->viking-longship | 6 dragon boat (NEW event, 3x loot)->dragon-boat | 10 shark (NEW)->great-white/hammerhead/megalodon random | 11 kraken (NEW boss L3)->kraken-sea-monster | 12 sea serpent (NEW L2+)->sea-serpent-monster | 13 squid (NEW L2+)->giant-squid
+Client: template registry lazy-load per ty, normalize (ships ~14-22m by tier, sharks ~8m, kraken ~40m), seat at waterline. Server: new kinds + monsters[] array (sharks: fast contact dmg 1.2s cd; kraken: slam 60m/4s/12dmg; serpent: weaving chase; squid: slow contact). Snap includes ty + hpMax.
+Props: treasure chests (wooden-treasure-chest/pirate-gold-chest) float near islands, sail within 8m = +gold (server pickup like buoys). palm-tree/boulders = island decor. pirate-island-hideout + abandoned-lighthouse = starter island landmarks. lateral-sea-marker-buoy = decor along L0 edge. shipwreck/survival-raft = deep-water decor. pirate-flag = enemy masthead.
+Q: ty scheme + monster AI scope ok? Priority: (1) enemy ship models, (2) sharks+kraken+serpent, (3) chests, (4) island decor, (5) dragon boat, (6) buoys/flags.
+
+=== H. ZONE VISUALS + MAP ===
+3D: remove green safe circles. L0 boundary = very faint white triangular outline (alpha ~0.18) + toast on crossing ("— End of the Shallows —" / "— Entering the Shallows —"). Border triangle stays red but alpha 0.5. Layer boundaries L1/L2/L3: NO permanent 3D lines (clean) — only map + HUD zone label.
+Map (chart): draw the 4 layer bands as nested rounded-triangle outlines with faint distinct colors + legend (Shallows/Patrols/Deep/Abyss) + quest marker (current objective location). Fog of war unchanged.
+Islands: PBR + IBL (environmentSpecular.env), palms, boulders, hideout, lighthouse. Sky: tune SkyMaterial (warmer sun, less haze), fog color matched to horizon.
+
+=== I. QUESTIONS ===
+Q1: triDist-band layers (L0 safe = whole coastal band) — right reading of "same layer for each side"? SAFE_R dropped?
+Q2: Quest chain (5 quests, server-tracked, HUD tracker) scope ok?
+Q3: Skill bar 1-5 as proposed (auto-attack toggle, broadside, repair, full sail, locked)? Server-authoritative cooldowns?
+Q4: cannonCount scaling — swing-only + broadside volley mechanic?
+Q5: Healthbars as raw billboard planes?
+Q6: ty codes + monster AI + priority order?
+Q7: Kraken boss design (L3 center, hp 600, slam, big loot, quest Q5)?
+Q8: Anything that breaks 15Hz tick / snap bandwidth?
+Q9: Implementation order you recommend?
+
+Give verdict per item + corrections + order. I implement, then send diffs for validation.

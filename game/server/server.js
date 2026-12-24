@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { MAP, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, distToHome, xpForLevel, rocks, CANNONS, effFromCos } from '../shared/world.js';
+import { MAP, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, distToHome, xpForLevel, rocks, CANNONS, effFromCos, LAYERS, layerAt, isSafe, QUESTS, SKILLS, cannonCount, DEFAULT_CANNON, GOODS, CARGO_CAP, buyPrice, sellPrice, inSanctuary, reefBlock } from '../shared/world.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const GAME = path.join(ROOT, '..');
@@ -21,6 +21,7 @@ try {
   db.exec(`PRAGMA journal_mode=WAL;`);
   db.exec(`CREATE TABLE IF NOT EXISTS players(name TEXT PRIMARY KEY, faction INT, x REAL, z REAL, level INT, xp INT, loot INT, admin INT, last REAL);`);
   db.exec(`CREATE TABLE IF NOT EXISTS inventory(name TEXT, item TEXT, qty INT, PRIMARY KEY(name,item));`);
+  db.exec(`CREATE TABLE IF NOT EXISTS quests(name TEXT PRIMARY KEY, qIdx INT, qProg INT);`);
   console.log('[db] sqlite OK');
 } catch (e) {
   console.log('[db] sqlite unavailable, using memory store:', e.message);
@@ -51,6 +52,77 @@ const grantInv = (name, item, qty) => {
     m[item] = qty; memInv.set(name, m);
   }
 };
+// quest progress persistence (separate table — no migration of players)
+const memQuests = new Map();
+const saveQuest = (p) => {
+  if (!p.name) return;
+  if (db) db.prepare(`INSERT INTO quests(name,qIdx,qProg) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET qIdx=excluded.qIdx,qProg=excluded.qProg`).run(p.name, p.qIdx, p.qProg);
+  else memQuests.set(p.name, { qIdx: p.qIdx, qProg: p.qProg });
+};
+const loadQuest = (name) => {
+  if (db) { const r = db.prepare(`SELECT * FROM quests WHERE name=?`).get(name); if (r) return { qIdx: r.qIdx, qProg: r.qProg }; }
+  return memQuests.get(name) || null;
+};
+
+// ---------- enemy & monster kinds ----------
+// modelTy = client model code (see shared ty scheme). monster = contact-damage AI (no cannons).
+const KINDS = {
+  wanderer:  { modelTy: 1,  hp: 30,  dmg: 4,  spd: 1.00, loot: 8,   name: 'Wanderer' },
+  corsair:   { modelTy: 2,  hp: 55,  dmg: 8,  spd: 1.00, loot: 18,  name: 'Corsair' },
+  smuggler:  { modelTy: 3,  hp: 40,  dmg: 6,  spd: 1.25, loot: 14,  name: 'Smuggler' },
+  privateer: { modelTy: 4,  hp: 90,  dmg: 12, spd: 0.90, loot: 35,  name: 'Privateer' },
+  viking:    { modelTy: 5,  hp: 70,  dmg: 10, spd: 1.10, loot: 25,  name: 'Viking Raider' },
+  dragon:    { modelTy: 6,  hp: 150, dmg: 18, spd: 1.00, loot: 80,  name: 'Dragon Boat' },   // rare event, big loot
+  shark:     { modelTy: 10, hp: 45,  dmg: 9,  spd: 1.45, loot: 12,  name: 'Shark',      monster: true },
+  serpent:   { modelTy: 12, hp: 120, dmg: 14, spd: 1.20, loot: 50,  name: 'Sea Serpent', monster: true },
+  squid:     { modelTy: 13, hp: 80,  dmg: 10, spd: 0.70, loot: 30,  name: 'Giant Squid', monster: true },
+  kraken:    { modelTy: 11, hp: 600, dmg: 20, spd: 0.45, loot: 300, name: 'Kraken',      monster: true, boss: true },
+};
+// which kinds spawn in each depth layer (index = layer id)
+const LAYER_KINDS = [
+  ['wanderer', 'corsair'],                                       // 0 Shallows — rookie prey (outside sanctuaries only)
+  ['wanderer', 'corsair', 'smuggler', 'shark', 'shark'],         // 1 Patrols
+  ['corsair', 'privateer', 'serpent', 'squid', 'shark'],         // 2 Deep
+  ['privateer', 'viking', 'kraken', 'dragon'],                   // 3 Abyss (kraken = boss)
+];
+
+// ---------- micro-bosses (elites): one per depth zone, deterministic ----------
+// Spawn at the MIDPOINT of each band (triDist = band middle), on an edge of the
+// similar triangle offset inward by that distance (portAt-style math). Chosen
+// edge/fractions keep them clear of sanctuaries, reef rings and trade ports.
+function bandPoint(d, e, f) {
+  const k = (3900 - d) / 3900;
+  const a = { x: VERTS[e].x * k, z: VERTS[e].z * k };
+  const b = { x: VERTS[(e + 1) % 3].x * k, z: VERTS[(e + 1) % 3].z * k };
+  return { x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f };
+}
+const ELITE_DEFS = [
+  { zone: 0, kind: 'corsair',   name: 'Reef Captain',   d: 487,  e: 0, f: 0.25 }, // Shallows midpoint
+  { zone: 1, kind: 'smuggler',  name: 'Smuggler Baron', d: 1462, e: 0, f: 0.50 }, // Patrols midpoint
+  { zone: 2, kind: 'serpent',   name: 'Serpent Caller', d: 2437, e: 0, f: 0.50 }, // Deep midpoint
+  { zone: 3, kind: 'privateer', name: 'Kraken Priest',  d: 3412, e: 0, f: 0.50 }, // Abyss (2925 + band width)
+];
+function makeElite(def) {
+  const K = KINDS[def.kind];
+  const pos = bandPoint(def.d, def.e, def.f);
+  return {
+    pve: true, ty: 'e', kind: def.kind, modelTy: K.modelTy, monster: !!K.monster, boss: false, elite: true,
+    id: 'x' + nextId++, x: pos.x, z: pos.z, h: 0, sp: 0,
+    hp: K.hp * 5, hpMax: K.hp * 5, lv: LAYERS[def.zone].pveLv[1], layer: def.zone,
+    faction: 3, // never matches a player faction (0-2) → hostile to everyone
+    loot: K.loot * 4, dmg: Math.round(K.dmg * 1.5), spd: K.spd, n: def.name,
+    wob: 0, lastFire: 0, aggro: false, wpt: null, wptT: 0, contactAt: 0, respawnAt: 0, dead: false,
+  };
+}
+const elites = []; // instantiated after nextId exists (see below)
+const ELITE_RESPAWN_MS = 180000;
+// Movement guard: entities (monsters/elites) never enter a reef band or a sanctuary
+function tryMoveEnt(e, nx, nz) {
+  if (reefBlock(nx, nz) || inSanctuary(nx, nz)) return false;
+  e.x = nx; e.z = nz; return true;
+}
+// Spawns must sit outside EVERY faction sanctuary (with margin) — used for PvE spawns
+const clearOfSanctuaries = (x, z) => { for (let f = 0; f < 3; f++) if (distToHome(f, x, z) < MAP.SAFE_R + 120) return false; return true; };
 
 // ---------- weather (Markov chain per Deep) ----------
 const WSTATE = ['CALM', 'BREEZE', 'GALE', 'TEMPEST'];
@@ -88,6 +160,7 @@ function smooth01(x) { const t = Math.max(0, Math.min(1, x)); return t * t * (3 
 const players = new Map(); // id -> player
 let nextId = 1;
 const sessions = new Map(); // admin session token -> expiry
+for (const def of ELITE_DEFS) elites.push(makeElite(def)); // elites need ids from nextId
 
 // ---------- http + static + admin REST ----------
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.bin': 'application/octet-stream', '.wgsl': 'text/plain', '.exr': 'application/octet-stream', '.env': 'application/octet-stream', '.hdr': 'application/octet-stream', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.db': 'application/octet-stream' };
@@ -180,7 +253,11 @@ wss.on('connection', (ws) => {
   const p = {
     id: nextId++, ws, name: null, faction: 0,
     x: 0, z: 0, h: 0, sp: 0, vx: 0, vz: 0, hp: 100, lv: 1, xp: 0, loot: 0, admin: false,
-    th: 0, ru: 0, lastFire: 0, pve: [], pveNext: 0, joined: false, zoneMsgAt: 0, cannon: 1,
+    th: 0, ru: 0, lastFire: 0, pve: [], pveNext: 0, joined: false, zoneMsgAt: 0, cannon: DEFAULT_CANNON,
+    // depth layers + main quest + skills
+    qIdx: 0, qProg: 0, auto: true, skillCd: {}, boostUntil: 0,
+    // economy: coins + cargo hold + docked-island index (-1 = not docked)
+    coins: 200, cargo: {}, dk: -1, reefMsgAt: 0,
   };
   ws.on('message', (raw) => {
     let m; try { m = JSON.parse(raw); } catch { return; }
@@ -194,9 +271,11 @@ wss.on('connection', (ws) => {
         const isl = ISLANDS[p.faction];
         p.x = isl.x * 0.965; p.z = isl.z * 0.965; p.h = Math.atan2(-p.x, -p.z);
       }
+      const q = loadQuest(p.name);
+      if (q) { p.qIdx = q.qIdx; p.qProg = q.qProg; }
       p.hp = 100;
       players.set(p.id, p);
-      send(p, { t: 'init', id: p.id, name: p.name, faction: p.faction, lv: p.lv, xp: p.xp, loot: p.loot, admin: p.admin, weather: wPack() });
+      send(p, { t: 'init', id: p.id, name: p.name, faction: p.faction, lv: p.lv, xp: p.xp, loot: p.loot, admin: p.admin, weather: wPack(), q: [p.qIdx, p.qProg] });
     } else if (!p.joined) return;
     else if (m.t === 'input') { p.th = Math.max(-1, Math.min(1, +m.th || 0)); p.ru = Math.max(-1, Math.min(1, +m.ru || 0)); }
     else if (m.t === 'cannon') { p.cannon = [0, 1, 2].includes(m.i) ? m.i : 1; }
@@ -204,6 +283,10 @@ wss.on('connection', (ws) => {
       // B8: reject fire messages without numeric dx/dz
       if (typeof m.dx === 'number' && typeof m.dz === 'number' && isFinite(m.dx) && isFinite(m.dz)) tryFire(p, m.dx, m.dz, m.side, m.cannon);
     }
+    else if (m.t === 'skill') { useSkill(p, m.s); }
+    else if (m.t === 'auto') { p.auto = !!m.on; }
+    else if (m.t === 'buy') { tryBuy(p, m); }
+    else if (m.t === 'sell') { trySell(p, m); }
   });
   ws.on('close', () => { players.delete(p.id); if (p.name) save(p); });
 });
@@ -212,6 +295,36 @@ function send(p, o) { if (p && p.ws && p.ws.readyState === 1) p.ws.send(JSON.str
 function wPack() {
   const c = WCFG[weather.state];
   return { state: weather.state, wd: weather.wd, ws: weather.ws, amp: c.amp, fog: c.fog, shadow: c.shadow, vis: c.vis, sun: c.sun };
+}
+
+// ---------- trade economy (dock-gated buy/sell) ----------
+function cargoUsed(p) { let n = 0; for (const k in p.cargo) n += p.cargo[k]; return n; }
+function tryBuy(p, m) {
+  const g = Math.floor(+m.g), q = Math.floor(+m.q);
+  const good = GOODS.find((x) => x.id === g);
+  if (!good || !(q >= 1)) return send(p, { t: 'ev', e: { k: 'msg', m: 'Bad trade request.' } });
+  const isl = p.dk >= 0 ? ISLANDS[p.dk] : null;
+  if (!isl) return send(p, { t: 'ev', e: { k: 'msg', m: 'You must be docked at an island to trade.' } });
+  if (!isl.goods.includes(g)) return send(p, { t: 'ev', e: { k: 'msg', m: isl.name + ' does not trade in that good.' } });
+  const cost = buyPrice(g, isl) * q;
+  if (cargoUsed(p) + q > CARGO_CAP) return send(p, { t: 'ev', e: { k: 'msg', m: 'Your hold is full (' + CARGO_CAP + ' boxes).' } });
+  if (cost > p.coins) return send(p, { t: 'ev', e: { k: 'msg', m: 'Not enough coins (' + cost + ' needed).' } });
+  p.coins -= cost;
+  p.cargo[g] = (p.cargo[g] || 0) + q;
+  send(p, { t: 'ev', e: { k: 'msg', m: 'Bought ' + q + '× ' + good.name + ' for ' + cost + ' coins.' } });
+}
+function trySell(p, m) {
+  const g = Math.floor(+m.g), q = Math.floor(+m.q);
+  const good = GOODS.find((x) => x.id === g);
+  if (!good || !(q >= 1)) return send(p, { t: 'ev', e: { k: 'msg', m: 'Bad trade request.' } });
+  const isl = p.dk >= 0 ? ISLANDS[p.dk] : null;
+  if (!isl) return send(p, { t: 'ev', e: { k: 'msg', m: 'You must be docked at an island to trade.' } });
+  if ((p.cargo[g] || 0) < q) return send(p, { t: 'ev', e: { k: 'msg', m: 'You do not have ' + q + '× ' + good.name + ' to sell.' } });
+  const rev = sellPrice(g, isl.zone) * q;
+  p.cargo[g] -= q;
+  if (p.cargo[g] <= 0) delete p.cargo[g];
+  p.coins += rev;
+  send(p, { t: 'ev', e: { k: 'msg', m: 'Sold ' + q + '× ' + good.name + ' for ' + rev + ' coins.' } });
 }
 
 // ---------- combat ----------
@@ -258,12 +371,15 @@ function damage(e, dmg, from) {
   if (e.hp <= 0) {
     if (e.ty === 'e') {
       e.dead = true;
-      const g = 20 + e.lv * 15;
+      if (e.elite) e.respawnAt = Date.now() + ELITE_RESPAWN_MS; // micro-bosses come back
+      const mult = LAYERS[layerAt(e.x, e.z)].loot; // deeper water = richer wreck
+      const g = Math.round((e.loot || (20 + e.lv * 15)) * mult);
       broadcastEv({ k: 'sink', x: e.x, z: e.z, g });
       if (from && from.ws) { // S2: only a live player gets XP/loot
         gainXp(from, 40 + e.lv * 25);
         from.loot += g;
         send(from, { t: 'ev', e: { k: 'loot', g } });
+        questKill(from, e);
       }
     } else {
       // player sunk: respawn at home, lose 30% loot
@@ -280,46 +396,137 @@ function gainXp(p, n) {
   p.xp += n;
   while (p.xp >= xpForLevel(p.lv + 1) && p.lv < 30) {
     p.lv++;
-    send(p, { t: 'ev', e: { k: 'lvl', lv: p.lv, xp: p.xp, m: p.lv === MAP.BEGINNER_LV ? 'Level 10 — the beginner seas no longer bind you!' : 'Level up! Now ' + p.lv } });
+    send(p, { t: 'ev', e: { k: 'lvl', lv: p.lv, xp: p.xp, m: p.lv === MAP.BEGINNER_LV ? 'Level 10 — a seasoned sailor! The reef openings lead to deeper waters.' : 'Level up! Now ' + p.lv } });
   }
 }
 
+// ---------- skills (toolbar 1-5, server-authoritative cooldowns) ----------
+// unlock: 1 auto (always) · 2 broadside (quest 2) · 3 repair (quest 4) · 4 full sail (lv 8) · 5 deep (quest 5)
+function skillUnlocked(p, id) {
+  if (id === 1) return true;
+  if (id === 2) return p.qIdx >= 2;
+  if (id === 3) return p.qIdx >= 4;
+  if (id === 4) return p.lv >= 8;
+  if (id === 5) return p.qIdx >= 5;
+  return false;
+}
+function useSkill(p, id) {
+  const now = Date.now();
+  if (![2, 3, 4].includes(id)) return;
+  if (!skillUnlocked(p, id)) { send(p, { t: 'ev', e: { k: 'msg', m: 'That skill is not yours yet.' } }); return; }
+  const sk = SKILLS.find((s) => s.id === id);
+  if ((p.skillCd[id] || 0) > now) return; // still on cooldown
+  p.skillCd[id] = now + sk.cd;
+  if (id === 2) {
+    // Broadside: every cannon fires — heavy hit to all enemies in a wide beam cone
+    const cannon = CANNONS[p.cannon] || CANNONS[1];
+    const range = cannon.range * 1.15;
+    let hit = 0;
+    for (const e of allPve()) {
+      if (e.dead || e.faction === p.faction) continue;
+      const ex = e.x - p.x, ez = e.z - p.z;
+      const d = Math.hypot(ex, ez);
+      if (d > range || d < 0.001) continue;
+      const fx = Math.sin(p.h), fz = Math.cos(p.h);
+      const rel = Math.abs((ex * fz - ez * fx) / d); // |sin| to beam axis
+      if (rel > 0.7) continue; // ~44° each side of the beam
+      damage(e, cannon.dmg * 1.5 + p.lv, p);
+      hit++;
+    }
+    broadcastEv({ k: 'shot', x: p.x, z: p.z, h: p.h, by: p.name, cn: 'broadside' }, p);
+    send(p, { t: 'ev', e: { k: 'broadside', hit } });
+  } else if (id === 3) {
+    // Repair: patch 30% of the hull
+    if (p.hp >= 100) { send(p, { t: 'ev', e: { k: 'msg', m: 'Hull is already sound.' } }); return; }
+    p.hp = Math.min(100, p.hp + 30);
+    send(p, { t: 'ev', e: { k: 'repaired', hp: Math.round(p.hp) } });
+  } else if (id === 4) {
+    // Full Sail: +40% speed for 6s
+    p.boostUntil = now + 6000;
+    send(p, { t: 'ev', e: { k: 'boost' } });
+  }
+}
+
+// ---------- main quest line (built around the depth layers) ----------
+function completeQuest(p) {
+  const q = QUESTS[p.qIdx];
+  if (!q) return;
+  if (q.reward.gold) p.loot += q.reward.gold;
+  p.qIdx++;
+  p.qProg = 0;
+  saveQuest(p);
+  send(p, { t: 'ev', e: { k: 'questDone', id: q.id, title: q.title, reward: q.reward, qIdx: p.qIdx } });
+}
+function questProgress(p) {
+  const q = QUESTS[p.qIdx];
+  if (!q) return;
+  saveQuest(p);
+  send(p, { t: 'ev', e: { k: 'quest', qIdx: p.qIdx, qProg: p.qProg, title: q.title } });
+}
+function questKill(p, e) {
+  const q = QUESTS[p.qIdx];
+  if (!q) return;
+  if (q.type === 'kill') { p.qProg++; if (p.qProg >= q.count) completeQuest(p); else questProgress(p); }
+  else if (q.type === 'killKind' && e.kind === q.kind) { p.qProg++; if (p.qProg >= q.count) completeQuest(p); else questProgress(p); }
+}
+function questLayer(p) {
+  const q = QUESTS[p.qIdx];
+  if (q && q.type === 'reachLayer' && layerAt(p.x, p.z) >= q.layer) completeQuest(p);
+}
+
 // ---------- PvE spawner (deterministic-ish per player) ----------
-function allPve() { const o = []; for (const p of players.values()) o.push(...p.pve); return o; }
+function allPve() { const o = []; for (const e of elites) if (!e.dead) o.push(e); for (const p of players.values()) o.push(...p.pve); return o; }
+// Spawn one enemy/monster of a kind at (x,z), level scaled to its depth layer.
+function spawnEnemy(p, kindKey, x, z) {
+  const K = KINDS[kindKey];
+  const layer = layerAt(x, z);
+  const [lo, hi] = LAYERS[layer].pveLv;
+  const lv = Math.max(1, Math.min(30, lo + Math.floor(Math.random() * (hi - lo + 1))));
+  const e = {
+    pve: true, ty: 'e', kind: kindKey, modelTy: K.modelTy, monster: !!K.monster, boss: !!K.boss,
+    id: 'e' + nextId++, x, z, h: Math.random() * 6.28, sp: 0,
+    hp: K.hp, hpMax: K.hp, lv, layer, faction: (p.faction + 1 + Math.floor(Math.random() * 2)) % 3,
+    loot: K.loot, dmg: K.dmg, spd: K.spd, n: K.name,
+    wob: Math.random() * 6.28, lastFire: 0, aggro: false, wpt: null, wptT: 0, rollT: 5 + Math.random() * 5, contactAt: 0,
+  };
+  p.pve.push(e);
+  return e;
+}
 function pveStep(p) {
   const now = Date.now();
   p.pve = p.pve.filter((e) => !e.dead && Math.hypot(e.x - p.x, e.z - p.z) < 900);
-  // PvE only exists in the first area and beyond — the safe port waters stay empty (no agro)
-  if (p.pve.length < 4 && now > p.pveNext) {
+  const myLayer = layerAt(p.x, p.z);
+  const playerSafe = inSanctuary(p.x, p.z); // sanctuary water — nothing hunts here
+  // Depth-layer spawner: tougher pools + tougher levels the closer to the middle.
+  if (!playerSafe && p.pve.length < 5 && now > p.pveNext) {
     p.pveNext = now + 4000 + Math.random() * 5000;
-    const a = Math.random() * Math.PI * 2, r = 140 + Math.random() * 240;
+    const pool = LAYER_KINDS[myLayer];
+    const kindKey = pool[Math.floor(Math.random() * pool.length)];
+    const a = Math.random() * Math.PI * 2, r = 220 + Math.random() * 320;
     const x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r;
-    if (inTriangle(x, z, 60) && distToHome(p.faction, x, z) > MAP.SAFE_R + 80 && !ISLANDS.some((i) => Math.hypot(i.x - x, i.z - z) < i.r + 60)) {
-      const lv = Math.max(1, Math.min(30, 1 + Math.floor(distToHome(p.faction, x, z) / 700)));
-      const nm = ['Wanderer', 'Corsair', 'Smuggler', 'Privateer'][Math.floor(Math.random() * 4)];
-      p.pve.push({ pve: true, ty: 'e', id: 'e' + nextId++, x, z, h: Math.random() * 6.28, sp: 0, hp: 30 + lv * 12, lv, faction: (p.faction + 1 + Math.floor(Math.random() * 2)) % 3, wob: Math.random() * 6.28, lastFire: 0, aggro: false, wpt: null, wptT: 0, rollT: 5 + Math.random() * 5, n: nm }); // S3: init rollT
+    // spawns: inside the band, clear of every sanctuary, out of the reef, away from islands
+    if (inTriangle(x, z, 80) && layerAt(x, z) === myLayer && clearOfSanctuaries(x, z) && !reefBlock(x, z) && !ISLANDS.some((i) => Math.hypot(i.x - x, i.z - z) < i.r + 200)) {
+      spawnEnemy(p, kindKey, x, z);
     }
   }
   for (const e of p.pve) {
+    if (e.dead) continue;
     const d = Math.hypot(p.x - e.x, p.z - e.z);
-    const spd = 8 + e.lv * 0.35;
-    // danger tiers from home port: 0 safe / 1 passive / 2 conditional / 3+ hostile
-    const dhE = distToHome(p.faction, e.x, e.z);
-    const tier = dhE < 900 ? 0 : dhE < 2600 ? 1 : dhE < 5200 ? 2 : dhE < 7800 ? 3 : 4;
-    if (!e.aggro && tier >= 2 && p.loot > 0 && d < (tier === 2 ? 300 : 450)) {
-      if (tier === 2) {
+    if (e.monster) { monsterAI(p, e, d, now, playerSafe); continue; }
+    // --- ship AI: wander like traffic, provoke, then chase & fire back ---
+    const spd = (8 + e.lv * 0.35) * e.spd;
+    if (!e.aggro && !playerSafe && p.loot > 0 && d < (e.layer >= 2 ? 300 : 450)) {
+      if (e.layer === 1) {
         e.rollT = (e.rollT || 0) - DT;
         if (e.rollT < 0) { e.rollT = 5; if (Math.random() < 0.3) e.aggro = true; }
       } else e.aggro = true;
     }
-    const inSafe = tier === 0;
-    if (e.aggro && !inSafe && d < 500) {
-      // provoked: chase and fire back
+    if (e.aggro && !playerSafe && d < 500) {
       const ta = Math.atan2(p.x - e.x, p.z - e.z);
       e.h += Math.max(-1.4 * DT, Math.min(1.4 * DT, angDiff(ta, e.h)));
       e.sp = spd;
-      if (d < 240 && Date.now() - e.lastFire > 2600) {
-        e.lastFire = Date.now();
+      if (d < 240 && now - e.lastFire > 2600) {
+        e.lastFire = now;
         damage(p, 3 + e.lv * 0.7, e);
         broadcastEv({ k: 'eshot', x: e.x, z: e.z, dx: (p.x - e.x) / d, dz: (p.z - e.z) / d }, p);
       }
@@ -335,16 +542,100 @@ function pveStep(p) {
       e.h += Math.max(-0.8 * DT, Math.min(0.8 * DT, angDiff(ta, e.h)));
       e.sp = spd * 0.35;
     }
-    e.x += Math.sin(e.h) * e.sp * DT;
-    e.z += Math.cos(e.h) * e.sp * DT;
+    // ships also respect the reef + sanctuaries (slide along, never through)
+    if (!tryMoveEnt(e, e.x + Math.sin(e.h) * e.sp * DT, e.z + Math.cos(e.h) * e.sp * DT)) e.h += 1.4 * DT;
     if (!inTriangle(e.x, e.z, 40)) {
-      // S15: smooth turn back toward map center instead of instant +pi flip
       const tc = Math.atan2(-e.x, -e.z);
       e.h += Math.max(-1.4 * DT, Math.min(1.4 * DT, angDiff(tc, e.h)));
     }
   }
 }
+// Monsters don't sail broadsides — they hunt by contact. Each has its own flavour.
+function monsterAI(p, e, d, now, playerSafe) {
+  const spd = (8 + e.lv * 0.35) * e.spd;
+  e.sp = spd;
+  // step along current heading; the reef band and sanctuaries are impassable —
+  // if blocked, steer away instead of pushing through
+  const step = (mult) => {
+    if (!tryMoveEnt(e, e.x + Math.sin(e.h) * spd * mult * DT, e.z + Math.cos(e.h) * spd * mult * DT)) e.h += 2.0 * DT;
+  };
+  if (playerSafe) { // sanctuary: monsters circle at the edge but do not attack
+    e.wptT -= DT;
+    if (!e.wpt || e.wptT < 0) { e.wptT = 6 + Math.random() * 8; const a = Math.random() * 6.28, r = 60 + Math.random() * 120; e.wpt = { x: e.x + Math.cos(a) * r, z: e.z + Math.sin(a) * r }; }
+    const ta = Math.atan2(e.wpt.x - e.x, e.wpt.z - e.z);
+    e.h += Math.max(-0.8 * DT, Math.min(0.8 * DT, angDiff(ta, e.h)));
+    step(0.35);
+    return;
+  }
+  if (e.boss) {
+    // The Kraken lairs in the Abyss, drifts toward intruders, and slams with a tentacle
+    if (d < 450) {
+      const ang = Math.atan2(p.x - e.x, p.z - e.z);
+      e.h += Math.max(-0.6 * DT, Math.min(0.6 * DT, angDiff(ang, e.h)));
+      step(0.5);
+    }
+    if (d < 60 && now > e.contactAt) { e.contactAt = now + 4000; monsterHit(p, e); }
+  } else if (e.kind === 'squid') {
+    if (d < 500) {
+      const ang = Math.atan2(p.x - e.x, p.z - e.z);
+      e.h += Math.max(-0.5 * DT, Math.min(0.5 * DT, angDiff(ang, e.h)));
+      step(0.6);
+    }
+    if (d < 25 && now > e.contactAt) { e.contactAt = now + 1500; monsterHit(p, e); }
+  } else if (e.kind === 'serpent') {
+    const ang = Math.atan2(p.x - e.x, p.z - e.z) + Math.sin(now / 400 + e.wob) * 0.6;
+    if (d < 700) {
+      e.h += Math.max(-1.2 * DT, Math.min(1.2 * DT, angDiff(ang, e.h)));
+      step(1);
+    }
+    if (d < 30 && now > e.contactAt) { e.contactAt = now + 1200; monsterHit(p, e); }
+  } else { // shark: fast, relentless
+    if (d < 800) {
+      const ang = Math.atan2(p.x - e.x, p.z - e.z);
+      e.h += Math.max(-1.6 * DT, Math.min(1.6 * DT, angDiff(ang, e.h)));
+      step(1);
+    }
+    if (d < 22 && now > e.contactAt) { e.contactAt = now + 1200; monsterHit(p, e); }
+  }
+  if (!inTriangle(e.x, e.z, 40)) {
+    const tc = Math.atan2(-e.x, -e.z);
+    e.h += Math.max(-1.4 * DT, Math.min(1.4 * DT, angDiff(tc, e.h)));
+  }
+}
+function monsterHit(p, e) {
+  damage(p, e.dmg, e);
+  broadcastEv({ k: 'mhit', x: e.x, z: e.z, kind: e.kind }, p);
+}
 function angDiff(a, b) { let d = a - b; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; return d; }
+
+// ---------- elite (micro-boss) AI: wander its band, chase intruders, slam on contact ----------
+function eliteAI(e, now) {
+  const spd = (8 + e.lv * 0.35) * e.spd;
+  // nearest player outside a sanctuary
+  let tgt = null, td = 1e9;
+  for (const p of players.values()) {
+    if (inSanctuary(p.x, p.z)) continue; // hold at the sanctuary edge — never enter
+    const d = Math.hypot(p.x - e.x, p.z - e.z);
+    if (d < td) { td = d; tgt = p; }
+  }
+  const step = (mult) => {
+    if (!tryMoveEnt(e, e.x + Math.sin(e.h) * spd * mult * DT, e.z + Math.cos(e.h) * spd * mult * DT)) e.h += 1.8 * DT;
+  };
+  if (tgt && td < 550) {
+    const ang = Math.atan2(tgt.x - e.x, tgt.z - e.z);
+    e.h += Math.max(-1.1 * DT, Math.min(1.1 * DT, angDiff(ang, e.h)));
+    e.sp = spd;
+    step(1);
+    if (td < 32 && now > e.contactAt) { e.contactAt = now + 1500; monsterHit(tgt, e); }
+  } else {
+    e.sp = spd * 0.3;
+    e.wptT -= DT;
+    if (!e.wpt || e.wptT < 0) { e.wptT = 8 + Math.random() * 6; const a = Math.random() * 6.28, r = 80 + Math.random() * 140; e.wpt = { x: e.x + Math.cos(a) * r, z: e.z + Math.sin(a) * r }; }
+    const ang = Math.atan2(e.wpt.x - e.x, e.wpt.z - e.z);
+    e.h += Math.max(-0.7 * DT, Math.min(0.7 * DT, angDiff(ang, e.h)));
+    step(0.3);
+  }
+}
 
 // ---------- main tick (15Hz) ----------
 setInterval(() => {
@@ -369,7 +660,8 @@ setInterval(() => {
     // (Deep QC: keeps TEMPEST downwind total ~21 m/s, not ~38).
     const push = 4.5 * down * down * (0.35 + weather.ws / 24);
     p.vx += w.x * push * DT; p.vz += w.z * push * DT;
-    const maxSp = 16 + weather.ws * 0.25;
+    let maxSp = 16 + weather.ws * 0.25;
+    if (Date.now() < p.boostUntil) maxSp *= 1.4; // Full Sail skill
     p.sp = Math.max(-3, Math.min(maxSp, p.sp));
     // helm: way-on gate + weather-helm damp at speed, no reverse flip (players expect D=right)
     const spN = Math.min(1, Math.abs(p.sp) / 9);
@@ -383,27 +675,44 @@ setInterval(() => {
     p.vx *= 1 - 1.6 * DT; p.vz *= 1 - 1.6 * DT;
     let nx = p.x + (fx * p.sp + p.vx) * DT, nz = p.z + (fz * p.sp + p.vz) * DT;
     if (!inTriangle(nx, nz, 70)) { nx = p.x; nz = p.z; p.sp *= 0.4; }
-    // beginner-sea lock
-    if (p.lv < MAP.BEGINNER_LV) {
-      const dh = distToHome(p.faction, nx, nz);
-      if (dh > MAP.SAFE_R) {
-        const isl = ISLANDS[p.faction];
-        const a = Math.atan2(nz - isl.z, nx - isl.x);
-        nx = isl.x + Math.cos(a) * (MAP.SAFE_R - 5);
-        nz = isl.z + Math.sin(a) * (MAP.SAFE_R - 5);
-        p.sp *= 0.3;
-        if (Date.now() - p.zoneMsgAt > 6000) { p.zoneMsgAt = Date.now(); send(p, { t: 'ev', e: { k: 'zone', m: 'Beginner seas: reach level ' + MAP.BEGINNER_LV + ' to leave ' + FACTIONS[p.faction].sea } }); }
+    // REEF BARRIER: the coral ring around each sanctuary is impassable except
+    // at its openings. Try axis-separated moves so ships slide along the reef.
+    if (reefBlock(nx, nz)) {
+      const rx = p.x + (fx * p.sp + p.vx) * DT, rz = p.z + (fz * p.sp + p.vz) * DT;
+      if (!reefBlock(rx, p.z)) { nx = rx; nz = p.z; }
+      else if (!reefBlock(p.x, rz)) { nx = p.x; nz = rz; }
+      else {
+        nx = p.x; nz = p.z; p.sp *= 0.3;
+        if (Date.now() - p.reefMsgAt > 10000) { p.reefMsgAt = Date.now(); send(p, { t: 'ev', e: { k: 'zone', m: 'The reef blocks the way — sail for an opening.' } }); }
       }
     }
     p.x = nx; p.z = nz;
+    // docking: nearest island within r+150 (recomputed every tick)
+    p.dk = -1;
+    let bestD = 1e9;
+    for (let i = 0; i < ISLANDS.length; i++) {
+      const isl = ISLANDS[i];
+      const d = Math.hypot(isl.x - p.x, isl.z - p.z);
+      if (d < isl.r + 150 && d < bestD) { bestD = d; p.dk = i; }
+    }
+    questLayer(p); // main-quest reach-layer objectives
     pveStep(p);
+  }
+  // elites: respawn timer + AI (global, one per depth zone)
+  const nowMs = Date.now();
+  for (const e of elites) {
+    if (e.dead) {
+      if (nowMs > e.respawnAt) { e.dead = false; e.hp = e.hpMax; e.aggro = false; e.wpt = null; }
+      continue;
+    }
+    eliteAI(e, nowMs);
   }
   // 15Hz snapshots with 3x3 interest (800m)
   for (const p of players.values()) {
     const ents = [];
     for (const q of players.values()) {
       if (q.id === p.id) continue;
-      if (Math.hypot(q.x - p.x, q.z - p.z) < 800) ents.push({ i: q.id, x: r1(q.x), z: r1(q.z), h: r2(q.h), sp: r1(q.sp), f: q.faction, lv: q.lv, hp: Math.round(q.hp), ty: 0, n: q.name });
+      if (Math.hypot(q.x - p.x, q.z - p.z) < 800) ents.push({ i: q.id, x: r1(q.x), z: r1(q.z), h: r2(q.h), sp: r1(q.sp), f: q.faction, lv: q.lv, hp: Math.round(q.hp), hm: 100, ty: 0, n: q.name });
     }
     // S4: include PvE from ALL players in interest range (deduped) — fixes invisible-PvE-you're-shooting desync
     const seenPve = new Set();
@@ -411,10 +720,15 @@ setInterval(() => {
       for (const e of q.pve) {
         if (seenPve.has(e.id)) continue;
         seenPve.add(e.id);
-        if (Math.hypot(e.x - p.x, e.z - p.z) < 800) ents.push({ i: e.id, x: r1(e.x), z: r1(e.z), h: r2(e.h), sp: r1(e.sp), f: e.faction, lv: e.lv, hp: Math.round(e.hp), ty: 1, n: e.n });
+        if (Math.hypot(e.x - p.x, e.z - p.z) < 800) ents.push({ i: e.id, x: r1(e.x), z: r1(e.z), h: r2(e.h), sp: r1(e.sp), f: e.faction, lv: e.lv, hp: Math.round(e.hp), hm: e.hpMax, ty: e.modelTy, m: e.monster ? 1 : 0, b: e.boss ? 1 : 0, n: e.n });
       }
     }
-    send(p, { t: 'snap', s: ents, px: r1(p.x), pz: r1(p.z), h: r2(p.h), sp: r1(p.sp), hp: Math.round(p.hp), xp: p.xp, loot: p.loot });
+    // elites (micro-bosses): global, flagged with el:1 + en:name
+    for (const e of elites) {
+      if (e.dead) continue;
+      if (Math.hypot(e.x - p.x, e.z - p.z) < 800) ents.push({ i: e.id, x: r1(e.x), z: r1(e.z), h: r2(e.h), sp: r1(e.sp), f: e.faction, lv: e.lv, hp: Math.round(e.hp), hm: e.hpMax, ty: e.modelTy, m: e.monster ? 1 : 0, b: 0, el: 1, en: e.n });
+    }
+    send(p, { t: 'snap', s: ents, px: r1(p.x), pz: r1(p.z), h: r2(p.h), sp: r1(p.sp), hp: Math.round(p.hp), xp: p.xp, loot: p.loot, q: [p.qIdx, p.qProg], sk: p.skillCd, au: p.auto ? 1 : 0, ly: layerAt(p.x, p.z), co: p.coins, cg: Object.entries(p.cargo).filter(([, qty]) => qty > 0).map(([g, qty]) => [+g, qty]), dk: p.dk });
   }
 }, 1000 / 15);
 

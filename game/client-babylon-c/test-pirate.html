@@ -1,0 +1,72 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>pirate-ship.glb diagnostic</title>
+<style>html,body{margin:0;background:#0b1622;color:#9fd;font:12px/1.6 monospace}
+#o{white-space:pre-wrap;padding:12px}canvas{width:640px;height:400px;display:block;margin:12px}</style>
+</head><body>
+<canvas id="c"></canvas><div id="o">running…</div>
+<script src="https://cdn.babylonjs.com/babylon.js"></script>
+<script src="https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js"></script>
+<script src="https://cdn.babylonjs.com/materialsLibrary/babylonjs.materials.min.js"></script>
+<script>
+const o = document.getElementById('o');
+const out = [];
+const p = (s) => { out.push(s); o.textContent = out.join('\n'); };
+p('Babylon ' + BABYLON.Engine.Version + '  origin=' + location.origin);
+(async () => {
+  let buf;
+  try {
+    const r = await fetch('/client/assets/models/full/pirate-ship.glb');
+    p('fetch: ' + r.status + '  ' + r.headers.get('content-type'));
+    buf = await r.arrayBuffer();
+    p('bytes: ' + buf.byteLength);
+  } catch (e) { p('FETCH FAILED: ' + e.message); return; }
+
+  const dv = new DataView(buf);
+  p('magic: "' + String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3)) + '"');
+  const jLen = dv.getUint32(12, true);
+  let j;
+  try { j = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, jLen))); p('JSON chunk parses OK'); }
+  catch (e) { p('JSON chunk BAD: ' + e.message); return; }
+  p('scenes=' + j.scenes.length + ' scene=' + j.scene + ' meshes=' + j.meshes.length + ' nodes=' + j.nodes.length);
+  p('bufferViews=' + j.bufferViews.length + ' accessors=' + j.accessors.length + ' images=' + j.images.length);
+  p('mesh[0].primitives[0].attributes = ' + JSON.stringify(j.meshes[0].primitives[0].attributes));
+  p('material[0] = ' + JSON.stringify(j.materials[0]));
+
+  // Now the real loader, on the real origin
+  const engine = new BABYLON.Engine(document.getElementById('c'), true);
+  const scene = new BABYLON.Scene(engine);
+  try {
+    const res = await BABYLON.SceneLoader.ImportMeshAsync('', '/client/assets/models/full/', 'pirate-ship.glb', scene);
+    p('ImportMeshAsync OK — meshes=' + res.meshes.length);
+    let tri = 0, mats = new Set(), tex = 0;
+    let min = new BABYLON.Vector3(1e9,1e9,1e9), max = new BABYLON.Vector3(-1e9,-1e9,-1e9);
+    for (const m of res.meshes) {
+      m.computeWorldMatrix(true);
+      const bi = m.getBoundingInfo();
+      min = BABYLON.Vector3.Minimize(min, bi.boundingBox.minimumWorld);
+      max = BABYLON.Vector3.Maximize(max, bi.boundingBox.maximumWorld);
+      tri += (m.getTotalIndices ? m.getTotalIndices() : 0) / 3;
+      if (m.material) { mats.add(m.material.name); if (m.material.albedoTexture) tex++; }
+    }
+    const s = max.subtract(min);
+    p('triangles=' + Math.round(tri).toLocaleString('en-US') + '  materials=' + mats.size + '  albedoTex=' + tex);
+    p('bounds min=' + [min.x,min.y,min.z].map(v=>v.toFixed(2)).join(',') + '  max=' + [max.x,max.y,max.z].map(v=>v.toFixed(2)).join(','));
+    p('size=' + [s.x,s.y,s.z].map(v=>v.toFixed(2)).join(' x '));
+    // render it
+    const root = new BABYLON.TransformNode('root', scene);
+    for (const m of res.meshes) if (!m.parent) m.parent = root;
+    const c = min.add(max).scale(0.5);
+    root.position.set(-c.x, -min.y, -c.z);
+    new BABYLON.HemisphericLight('h', new BABYLON.Vector3(0.3,1,0.2), scene).intensity = 0.95;
+    const dl = new BABYLON.DirectionalLight('d', new BABYLON.Vector3(-0.4,-1,-0.3), scene); dl.intensity = 0.7;
+    scene.clearColor = new BABYLON.Color4(0.05,0.11,0.17,1);
+    const cam = new BABYLON.ArcRotateCamera('cam', -Math.PI/2.2, 1.15, Math.max(s.x,s.y,s.z)*2.2, BABYLON.Vector3.Zero(), scene);
+    cam.attachControl(document.getElementById('c'), true);
+    engine.runRenderLoop(() => scene.render());
+    p('RENDERING — drag to orbit');
+  } catch (e) {
+    p('ImportMeshAsync FAILED: ' + (e && e.message ? e.message : String(e)));
+    p('stack: ' + (e && e.stack ? e.stack.split('\n').slice(0,4).join('\n') : 'n/a'));
+  }
+})();
+</script></body></html>
