@@ -10,6 +10,7 @@ import { buildWorld } from './world.js';
 import { ShipNet, Shots, buildSloop, preloadSloop, createWake } from './ships.js';
 import { createWeather } from './weather.js';
 import { sound } from './sound.js';
+import { createMap } from './map.js';
 
 // ---------- settings (persisted) ----------
 const settings = (() => {
@@ -132,7 +133,7 @@ let perfT = 0;
 
 // ---------- state ----------
 let ws = null, myId = -1, myFaction = 0, myLv = 1, myXp = 0, myLoot = 0, myHp = 100, isAdmin = false;
-let myShip = null, snapPx = 0, snapPz = 0, haveSnap = false;
+let myShip = null, snapPx = 0, snapPz = 0, haveSnap = false, spawned = false;
 let myWake = null, tGlobal = 0;
 let weatherNow = { state: 'BREEZE', wd: 0, ws: 9, amp: 1, fog: 0.35, shadow: 450, vis: 750, sun: 1 };
 const keys = {};
@@ -141,6 +142,7 @@ let lastAim = null;
 // Right-drag orbit camera: hold the right button and drag to swing around the ship;
 // a quick right-click (no drag) still inspects. yaw/pitch glide home on release.
 const orbit = { active: false, dragged: false, startX: 0, startY: 0, lastX: 0, lastY: 0, yaw: 0, pitch: 0, yawT: 0, pitchT: 0 };
+let mapUI = null; // chart map (M) — created below, guarded in handlers until then
 addEventListener('mousemove', (e) => {
   lastAim = e;
   xh.style.left = e.clientX + 'px';
@@ -157,6 +159,8 @@ let cannonIdx = 1; // Long Gun by default; 1/2/3 switch cannon type
 addEventListener('keydown', (e) => {
   keys[e.code] = true;
   if (e.code === 'Space') { e.preventDefault(); fire(); }
+  if (e.code === 'KeyM' && mapUI && myShip) mapUI.toggle(); // chart map — in-game only
+  if (e.code === 'Escape' && mapUI) mapUI.close();
   if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
     cannonIdx = +e.code.slice(5) - 1;
     send({ t: 'cannon', i: cannonIdx });
@@ -188,6 +192,24 @@ addEventListener('mouseup', (e) => {
     orbit.yawT = 0; orbit.pitchT = 0; // glide back to the follow cam
   }
 });
+
+// ---------- chart map (M) ----------
+// Canvas chart of the triangular sea: zoom/pan, fog of war unlocked by sailing
+// (persisted), and a "Reveal all" checkbox. See map.js for the drawing side.
+mapUI = createMap({
+  ov: document.getElementById('mapOv'), cv: document.getElementById('mapCv'),
+  revealIn: document.getElementById('mapReveal'), zoomVal: document.getElementById('mapZoom'),
+  zin: document.getElementById('mapZin'), zout: document.getElementById('mapZout'),
+  closeBtn: document.getElementById('mapClose'),
+}, () => ({
+  px: myShip ? myShip.position.x : 0,
+  pz: myShip ? myShip.position.z : 0,
+  h: myShip ? myShip.rotation.y : 0,
+  faction: myFaction,
+  ships: [...ships.map].filter(([id]) => id !== myId)
+    .map(([id, s]) => ({ x: s.g.position.x, z: s.g.position.z, f: (entsInfo[id] || {}).f || 0 })),
+}), (isOpen) => { xh.style.display = isOpen || !myShip ? 'none' : 'block'; }); // hide crosshair over the chart
+document.getElementById('mapBtn').onclick = () => { if (myShip) mapUI.toggle(); };
 
 // ---------- aiming (picking ray → y=0 plane) ----------
 const groundPlane = new BABYLON.Plane(0, 1, 0, 0);
@@ -297,6 +319,9 @@ function onMsg(m) {
     toast('Welcome aboard, ' + m.name + '. Home waters: ' + FACTIONS[myFaction].sea);
   } else if (m.t === 'snap') {
     snapPx = m.px; snapPz = m.pz; haveSnap = true;
+    // first authoritative fix: place the hull at its spawn directly. Lerping from the
+    // origin would drag a fog-of-war corridor across the whole chart and glide the camera.
+    if (myShip && !spawned) { myShip.position.x = m.px; myShip.position.z = m.pz; spawned = true; }
     // reconcile own heading + speed with the authority (wrapped delta, Deep QC)
     if (myShip && typeof m.h === 'number') {
       let dh = m.h - myShip.rotation.y;
@@ -432,6 +457,7 @@ function loop() {
     myShip.position.z += (snapPz - myShip.position.z) * 0.12;
   }
   const px = myShip ? myShip.position.x : 0, pz = myShip ? myShip.position.z : 0;
+  if (myShip && mapUI && spawned) mapUI.revealAt(px, pz); // fog unlocks as you sail — also while the chart is closed; wait for the first authoritative fix so the origin never gets charted
 
   // buoyancy: 5 wave samples → heave/pitch/roll on damped springs
   // (tides-of-fortune feel: the hull rides the Gerstner sea instead of sliding)
@@ -530,6 +556,7 @@ function loop() {
     perfChip.textContent = `${Math.round(engine.getFps())} fps · ${scene.getActiveMeshes().length} meshes · ${backend}`;
   }
 
+  if (mapUI) mapUI.update(); // chart redraws only while open (no-op otherwise)
   scene.render();
 }
 engine.runRenderLoop(loop);

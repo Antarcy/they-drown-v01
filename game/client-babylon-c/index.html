@@ -69,6 +69,20 @@
   #nameIn{background:#0b1c2c;border:1px solid #ffffff33;color:#fff;border-radius:8px;padding:9px 12px;font-size:14px;width:170px;outline:none}
   #start{background:linear-gradient(180deg,#c9a227,#a8861d);border:none;color:#141414;font-weight:700;font-size:15px;border-radius:8px;padding:10px 26px;cursor:pointer;letter-spacing:1px}
   #start:disabled{opacity:.4;cursor:default}
+  /* chart map (M) */
+  #mapOv{position:fixed;inset:0;z-index:30;background:#04101af2;display:none}
+  #mapOv.on{display:block}
+  #mapCv{position:absolute;inset:0;width:100%;height:100%;cursor:grab}
+  #mapBar{position:absolute;top:12px;left:14px;z-index:2;display:flex;gap:10px;align-items:center;background:#000000aa;border:1px solid #ffffff2a;border-radius:10px;padding:7px 12px;font-size:12px}
+  #mapBar b{font-size:13px;letter-spacing:2px;color:#c9a227}
+  #mapBar span{opacity:.85;min-width:40px;text-align:center}
+  #mapBar button{background:#0b1c2c;border:1px solid #ffffff33;color:#e8eef5;border-radius:6px;width:24px;height:24px;cursor:pointer;font-size:14px;line-height:1;padding:0}
+  #mapBar button:hover{background:#16324c}
+  #mapBar label{display:flex;gap:5px;align-items:center;cursor:pointer;opacity:.9;user-select:none}
+  #mapBar input{accent-color:#c9a227;width:15px;height:15px;cursor:pointer}
+  #mapHint{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:2;background:#00000088;border-radius:12px;padding:5px 14px;font-size:11px;opacity:.75;pointer-events:none;white-space:nowrap}
+  #mapBtn{position:fixed;bottom:14px;right:200px;z-index:7;width:34px;height:34px;border-radius:50%;border:1px solid #ffffff2a;background:#00000077;color:#e8eef5;font-size:15px;cursor:pointer;line-height:1}
+  #mapBtn:hover{background:#000000bb}
 </style>
 <script src="https://cdn.babylonjs.com/babylon.js"></script>
 <script src="https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js"></script>
@@ -110,6 +124,19 @@
   <div class="srow"><label>Sea glare</label><input id="glareIn" type="range" min="0" max="1" step="0.05"><span id="glareVal">45%</span></div>
   <div class="srow"><label>Camera shake</label><input id="shakeIn" type="checkbox"></div>
   <div class="srow"><label>Volume</label><input id="volIn" type="range" min="0" max="1" step="0.05"><span id="volVal">90%</span></div>
+</div>
+<button id="mapBtn" title="Chart map (M)">🗺</button>
+<div id="mapOv">
+  <canvas id="mapCv"></canvas>
+  <div id="mapBar">
+    <b>CHART</b>
+    <span id="mapZoom">100%</span>
+    <button id="mapZout" title="Zoom out">−</button>
+    <button id="mapZin" title="Zoom in">+</button>
+    <label title="Lift the fog of war — show the whole chart"><input id="mapReveal" type="checkbox"> Reveal all</label>
+    <button id="mapClose" title="Close (M / ESC)">✕</button>
+  </div>
+  <div id="mapHint">WHEEL / +− ZOOM · DRAG PAN · DBL-CLICK ZOOM IN · M OR ESC CLOSE</div>
 </div>
 <div id="admin"><a href="/admin/" target="_blank">⚙ admin / support</a></div>
 
