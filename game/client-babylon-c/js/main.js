@@ -13,6 +13,7 @@ import { createWeather } from './weather.js';
 import { sound } from './sound.js';
 import { createMap } from './map.js';
 import { createTradePanel } from './trade.js';
+import { apiLogin, apiRegister, apiLogout, apiMe, apiTicket, apiDiscordStart } from './auth.js';
 
 // ---------- settings (persisted) ----------
 const settings = (() => {
@@ -107,6 +108,114 @@ const nameIn = document.getElementById('nameIn');
 const startBtn = document.getElementById('start');
 nameIn.oninput = updStart;
 function updStart() { startBtn.disabled = !(nameIn.value.trim() && selFaction >= 0); }
+
+// ---------- M3b login gate (SPEC §9.1 — "remove any guest access") ----------
+// The faction picker (#ov) is hidden until an account is established: either a
+// surviving td_sess cookie (GET /api/me) or a fresh login/register. SET SAIL
+// then fetches a one-time ticket and connects ws://host/ws?ticket=… — the
+// server validates the ticket and enforces captain == account.
+let account = null;       // {id, captain} of the signed-in account
+let expectTicket = false; // the current WS connect carries a ?ticket=
+let joinedOk = false;     // the server answered 'init' on this connection
+let devBypass = false;    // ?devui harness only — fake snapshots, no account/ticket
+
+const authOv = document.getElementById('authOv');
+const authErr = document.getElementById('authErr');
+const signedAs = document.getElementById('signedAs');
+const ovEl = document.getElementById('ov');
+const tabLogin = document.getElementById('tabLogin');
+const tabReg = document.getElementById('tabReg');
+const loginForm = document.getElementById('loginForm');
+const regForm = document.getElementById('regForm');
+const liUser = document.getElementById('liUser');
+const liPass = document.getElementById('liPass');
+const liBtn = document.getElementById('liBtn');
+const rgCap = document.getElementById('rgCap');
+const rgEmail = document.getElementById('rgEmail');
+const rgPass = document.getElementById('rgPass');
+const rgPass2 = document.getElementById('rgPass2');
+const rgBtn = document.getElementById('rgBtn');
+
+function showAuthErr(msg) { authErr.textContent = msg; authErr.classList.add('on'); }
+function clearAuthErr() { authErr.textContent = ''; authErr.classList.remove('on'); }
+function setTab(reg) {
+  tabLogin.classList.toggle('sel', !reg);
+  tabReg.classList.toggle('sel', reg);
+  loginForm.style.display = reg ? 'none' : '';
+  regForm.style.display = reg ? '' : 'none';
+  clearAuthErr();
+}
+tabLogin.onclick = () => setTab(false);
+tabReg.onclick = () => setTab(true);
+
+// Auth succeeded (login, register, or a surviving session cookie) → faction picker.
+function onAuthed(acct) {
+  account = acct;
+  clearAuthErr();
+  authOv.classList.add('hidden');
+  ovEl.style.display = '';
+  nameIn.value = acct.captain; // the captain name is fixed by the account — read-only
+  nameIn.readOnly = true;
+  signedAs.textContent = 'Signed in as ' + acct.captain;
+  updStart();
+}
+// Back to the gate (ticket rejected, session gone, WS refused) — never fake success.
+function backToLogin(msg) {
+  account = null;
+  ovEl.style.display = 'none';
+  authOv.classList.remove('hidden');
+  signedAs.textContent = '';
+  nameIn.value = '';
+  nameIn.readOnly = false;
+  if (msg) showAuthErr(msg);
+}
+
+loginForm.onsubmit = async (e) => {
+  e.preventDefault();
+  const user = liUser.value.trim(), pass = liPass.value;
+  if (!user || !pass) { showAuthErr('Enter your captain name (or email) and password.'); return; }
+  liBtn.disabled = true; clearAuthErr();
+  try { onAuthed(await apiLogin(user, pass)); }
+  catch (err) { showAuthErr(err.message); } // 401 bad-credentials, 429 rate-limited, unreachable…
+  finally { liBtn.disabled = false; }
+};
+regForm.onsubmit = async (e) => {
+  e.preventDefault();
+  const cap = rgCap.value.trim(), em = rgEmail.value.trim(), p1 = rgPass.value, p2 = rgPass2.value;
+  if (!cap || !em || !p1 || !p2) { showAuthErr('Fill in every field.'); return; }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) { showAuthErr('That email address does not look right.'); return; }
+  if (p1.length < 6) { showAuthErr('Password must be at least 6 characters.'); return; }
+  if (p1 !== p2) { showAuthErr('Passwords do not match.'); return; }
+  rgBtn.disabled = true; clearAuthErr();
+  try { onAuthed(await apiRegister(cap, em, p1)); }
+  catch (err) { showAuthErr(err.message); } // 409 name taken, 400 validation, 429…
+  finally { rgBtn.disabled = false; }
+};
+// Discord: ask the server for the OAuth start URL. redirect:'manual' lets us
+// detect a 3xx without following it; on redirect we navigate and let the
+// browser complete the handshake (the session cookie is set server-side).
+document.getElementById('discordBtn').onclick = async () => {
+  clearAuthErr();
+  try {
+    const r = await apiDiscordStart();
+    if (r.redirected) window.location = '/api/discord/start';
+  } catch (err) { showAuthErr(err.message); } // 503 discord-not-configured, 401/404, unreachable…
+};
+// Logout: kill the session server-side, then reload into the login gate.
+document.getElementById('logoutBtn').onclick = async () => {
+  try { await apiLogout(); } catch (_) { /* reload anyway — the cookie is HttpOnly and dies with the session */ }
+  location.reload();
+};
+
+// Boot: a surviving td_sess cookie skips the overlay entirely. Against an old
+// server (no auth API) this 401s or 404s — the overlay stays up, the message
+// is shown honestly, and the page keeps running.
+(async () => {
+  try { onAuthed(await apiMe()); }
+  catch (err) {
+    if (err.status !== 401) showAuthErr(err.message); // 401 = simply not signed in yet
+  }
+})();
 
 // ---------- settings panel ----------
 const setPanel = document.getElementById('setPanel');
@@ -536,29 +645,55 @@ function updateEliteTagPositions(camPos) {
 
 // ---------- net ----------
 function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
-function connect() {
+function connect(ticket) {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  ws = new WebSocket(proto + '://' + location.host + '/ws');
-  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: nameIn.value.trim(), faction: selFaction }));
+  expectTicket = !!ticket;
+  joinedOk = false;
+  ws = new WebSocket(proto + '://' + location.host + '/ws' + (ticket ? '?ticket=' + encodeURIComponent(ticket) : ''));
+  // M3b: the join name is the ACCOUNT's captain — the server enforces the match
+  // against the ticket's account. (devBypass keeps the old free-name behaviour
+  // for the ?devui fake-snapshot harness, which never touches a real account.)
+  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: account ? account.captain : nameIn.value.trim(), faction: selFaction }));
   ws.onmessage = (ev) => onMsg(JSON.parse(ev.data));
-  ws.onclose = () => toast('Disconnected from server.');
+  ws.onclose = (ev) => {
+    if (expectTicket && !joinedOk) {
+      // ticket rejected (4001) or the server dropped us before init — back to the gate
+      backToLogin(ev && ev.code === 4001
+        ? 'The server rejected your boarding ticket — please sign in again.'
+        : 'Could not reach the game server.');
+      return;
+    }
+    toast('Disconnected from server.');
+  };
 }
 startBtn.onclick = async () => {
-  document.getElementById('ov').style.display = 'none';
+  if (!devBypass && !account) { backToLogin('Please sign in first.'); return; }
+  let ticket = null;
+  if (!devBypass) {
+    // M3b: one-time ticket (30 s TTL) — the WS handshake proves the session.
+    startBtn.disabled = true;
+    try { ticket = await apiTicket(); }
+    catch (err) { startBtn.disabled = false; backToLogin(err.message); return; }
+  }
+  ovEl.style.display = 'none';
   sound.init();
   // warm the player sloop + every enemy/monster model so first sight is instant
-  await Promise.all([preloadSloop(scene), preloadAllModels(scene)]);
-  myShip = buildSloop(scene, selFaction); // vC arg order: (scene, factionId)
-  myShip.userData = {}; // TransformNode clone root has no userData — snap loop writes .sp into it
-  if (fftSea) fftSea.depthRenderer.getDepthMap().renderList.push(...myShip.getChildMeshes(false));
-  myWake = createWake(scene); // vC wake takes no wave fn — update() supplies it
+  // (build once — a failed attempt that returns to the gate must not duplicate the hull)
+  if (!myShip) {
+    await Promise.all([preloadSloop(scene), preloadAllModels(scene)]);
+    myShip = buildSloop(scene, selFaction); // vC arg order: (scene, factionId)
+    myShip.userData = {}; // TransformNode clone root has no userData — snap loop writes .sp into it
+    if (fftSea) fftSea.depthRenderer.getDepthMap().renderList.push(...myShip.getChildMeshes(false));
+    myWake = createWake(scene); // vC wake takes no wave fn — update() supplies it
+  }
   xh.style.left = '-100px'; xh.style.top = '-100px';
   xh.style.display = 'block';
-  connect();
+  connect(ticket);
 };
 
 function onMsg(m) {
   if (m.t === 'init') {
+    joinedOk = true; // the ticket was accepted and the account joined — onclose is now a plain disconnect
     myId = m.id; myFaction = m.faction; myLv = m.lv; myXp = m.xp; myLoot = m.loot; isAdmin = m.admin;
     // M2 security (AUDIT §9.6): the admin/support link is hidden from ordinary
     // players — shown only once the server flags this account as admin.
@@ -933,7 +1068,10 @@ engine.runRenderLoop(loop);
 // eventually full → red), a sanctuary excursion fires the Sanctuary card, and a
 // fake elite enemy (el/en) exercises the gold name tag. Harmless in production.
 if (location.search.includes('devui')) {
-  nameIn.value = 'Dev Sailor';
+  // devui is a UI-only harness (fake snapshots, no real account) — bypass the
+  // M3b login gate: no ticket, plain /ws connect, exactly the pre-M3b behaviour.
+  devBypass = true;
+  onAuthed({ id: -2, captain: 'Dev Sailor' });
   document.querySelectorAll('.fcard')[0].click();
   startBtn.click();
   onMsg({ t: 'init', id: -2, name: 'Dev Sailor', faction: 0, lv: 5, xp: 2600, loot: 240, admin: false,
@@ -972,19 +1110,57 @@ if (location.search.includes('devui')) {
   }, 200);
 }
 
+// ---------- dev auto-auth (M3b) — shared by ?deeptest and ?probe ----------
+// Try POST /api/login {user:'DeepTester',password:'deeptest123'}; on 401 (or
+// an old server's 403/404 on /api/login) fall back to POST /api/register.
+// If the auth API is unreachable or missing, throw — the caller shows a
+// visible message on the overlay and the page stays alive (no crash, no hang).
+async function devAutoAuth() {
+  try {
+    return await apiLogin('DeepTester', 'deeptest123');
+  } catch (e1) {
+    if (e1.status === 401 || e1.status === 403 || e1.status === 404) {
+      try {
+        return await apiRegister('DeepTester', 'deeptest@local.dev', 'deeptest123');
+      } catch (e2) {
+        if (e2.status === 401 || e2.status === 403 || e2.status === 404) {
+          const err = new Error('the auth API is not available on this server (login → ' + e1.status + ', register → ' + e2.status + ')');
+          err.status = e2.status;
+          throw err;
+        }
+        throw e2;
+      }
+    }
+    throw e1;
+  }
+}
+function devAuthFail(err) { showAuthErr('Dev auto-login failed: ' + err.message); }
+
 // ---------- dev hook (?deeptest) — fire The Deep Calls VFX for screenshots ----------
-// Auto-starts the scene (joins the live server) and re-triggers the skill-5
-// tentacle VFX at the player's position every 2 s, so any screenshot timing
-// catches the tentacles mid-animation. Harmless in production.
+// Auto-authenticates (devAutoAuth), joins the live server, and re-triggers the
+// skill-5 tentacle VFX at the player's position every 2 s, so any screenshot
+// timing catches the tentacles mid-animation. Harmless in production.
 if (location.search.includes('deeptest')) {
-  nameIn.value = 'Deep Tester';
-  document.querySelectorAll('.fcard')[0].click();
-  startBtn.click();
-  setInterval(() => { if (myShip) deepCalls(myShip.position.x, myShip.position.z, 260); }, 2000);
+  (async () => {
+    try {
+      onAuthed(await devAutoAuth());
+      document.querySelectorAll('.fcard')[0].click();
+      startBtn.click();
+      setInterval(() => { if (myShip) deepCalls(myShip.position.x, myShip.position.z, 260); }, 2000);
+    } catch (err) { devAuthFail(err); }
+  })();
 }
 
 // ---------- dev probe (?probe) — dump visible scene meshes to screen for screenshots ----------
+// Also auto-authenticates and joins, so the dump runs against a live scene.
 if (location.search.includes('probe')) {
+  (async () => {
+    try {
+      onAuthed(await devAutoAuth());
+      document.querySelectorAll('.fcard')[0].click();
+      startBtn.click();
+    } catch (err) { devAuthFail(err); }
+  })();
   setTimeout(() => {
     const rows = [];
     const vp = camera.viewport.toGlobal(engine.getRenderWidth(), engine.getRenderHeight());

@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { MAP, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, distToHome, xpForLevel, rocks, CANNONS, effFromCos, LAYERS, layerAt, isSafe, QUESTS, SKILLS, cannonCount, DEFAULT_CANNON, GOODS, CARGO_CAP, buyPrice, sellPrice, inSanctuary, reefBlock } from '../shared/world.js';
+// M3a accounts (SPEC §9.1, D-006/D-007): all account logic lives in auth.js
+import { handleAuthApi, handleAccountLogin, AUTH_PATHS, consumeTicket, getAccountById, TICKET_TTL_MS } from './auth.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const GAME = path.join(ROOT, '..');
@@ -32,15 +34,46 @@ try {
   console.log('[db] sqlite unavailable, using memory store:', e.message);
   db = null;
 }
+// ---------- M3a accounts migration (idempotent, runs at boot) ----------
+if (db) {
+  const cols = db.prepare(`PRAGMA table_info(players)`).all();
+  if (!cols.some((c) => c.name === 'account_id')) db.exec(`ALTER TABLE players ADD COLUMN account_id INTEGER`);
+  db.exec(`CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY AUTOINCREMENT, captain TEXT UNIQUE COLLATE NOCASE, created_at INTEGER);`);
+  db.exec(`CREATE TABLE IF NOT EXISTS identities(id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER, type TEXT, identifier TEXT UNIQUE, secret TEXT, verified INTEGER DEFAULT 0);`);
+  db.exec(`CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, account_id INTEGER, created_at INTEGER, expires_at INTEGER, revoked INTEGER DEFAULT 0);`);
+  db.exec(`CREATE TABLE IF NOT EXISTS tickets(token_hash TEXT PRIMARY KEY, account_id INTEGER, expires_at INTEGER, used INTEGER DEFAULT 0);`);
+  console.log('[db] accounts schema OK (M3a)');
+}
 const memPlayers = new Map();
 const memInv = new Map();
 const save = (p) => {
   p.last = Date.now() / 1000;
   if (db) {
-    db.prepare(`INSERT INTO players(name,faction,x,z,level,xp,loot,admin,last) VALUES(?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(name) DO UPDATE SET faction=excluded.faction,x=excluded.x,z=excluded.z,level=excluded.level,xp=excluded.xp,loot=excluded.loot,admin=excluded.admin,last=excluded.last`)
-      .run(p.name, p.faction, p.x, p.z, p.lv, p.xp, p.loot, p.admin ? 1 : 0, p.last);
+    // M3a: characters are bound to an account. The upsert only updates a row
+    // owned by the SAME account (NULL-safe IS) — it can never overwrite an
+    // orphaned (account_id NULL) or another account's character.
+    db.prepare(`INSERT INTO players(name,faction,x,z,level,xp,loot,admin,last,account_id) VALUES(?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(name) DO UPDATE SET faction=excluded.faction,x=excluded.x,z=excluded.z,level=excluded.level,xp=excluded.xp,loot=excluded.loot,admin=excluded.admin,last=excluded.last
+      WHERE players.account_id IS excluded.account_id`)
+      .run(p.name, p.faction, p.x, p.z, p.lv, p.xp, p.loot, p.admin ? 1 : 0, p.last, p.accountId ?? null);
   } else memPlayers.set(p.name, { ...p });
+};
+// M3a: load a character ONLY if it belongs to this account (name-only rows are
+// orphaned legacy data and must never be claimed — that was the takeover hole).
+const loadForAccount = (name, accountId) => {
+  if (!db) return null;
+  const r = db.prepare(`SELECT * FROM players WHERE name=? AND account_id=?`).get(name, accountId);
+  if (r) return { name: r.name, faction: r.faction, x: r.x, z: r.z, lv: r.level, xp: r.xp, loot: r.loot, admin: !!r.admin };
+  return null;
+};
+// M3a: pick a character name not taken by any row (orphans included). Only
+// reached when the account has no character yet and a legacy orphan squat on
+// the captain name — the fresh character gets a suffixed name instead.
+const freeName = (name) => {
+  if (!db) return name;
+  let n = name, i = 2;
+  while (db.prepare(`SELECT 1 FROM players WHERE name=?`).get(n)) n = `${name}_${i++}`;
+  return n;
 };
 const load = (name) => {
   if (db) {
@@ -208,18 +241,27 @@ function authed(req) {
   const t = req.headers['x-admin'] || '';
   return sessions.has(t) && sessions.get(t) > Date.now();
 }
+// M3a: context handed to auth.js (db handle, body reader, dev-mail sink)
+const AUTH_CTX = { db, readBody, devMailDir: path.join(GAME, 'dev-mail') };
 async function api(req, res, u) {
   res.setHeader('Content-Type', 'application/json');
   const p = u.pathname;
   if (req.method === 'POST' && p === '/api/login') {
     const b = await readBody(req);
-    if (b.token !== ADMIN_TOKEN) { res.writeHead(403); return res.end(JSON.stringify({ ok: false })); }
-    // M2 security (AUDIT §9.3): cryptographically random session token — the
-    // previous Math.random() token was predictable and could be forged/guessed.
-    const t = 'sess-' + randomBytes(24).toString('base64url');
-    sessions.set(t, Date.now() + 4 * 3600e3);
-    return res.end(JSON.stringify({ ok: true, token: t }));
+    if (b.token !== undefined) {
+      // admin login (unchanged from M2) — the admin UI posts {token}
+      if (b.token !== ADMIN_TOKEN) { res.writeHead(403); return res.end(JSON.stringify({ ok: false })); }
+      // M2 security (AUDIT §9.3): cryptographically random session token — the
+      // previous Math.random() token was predictable and could be forged/guessed.
+      const t = 'sess-' + randomBytes(24).toString('base64url');
+      sessions.set(t, Date.now() + 4 * 3600e3);
+      return res.end(JSON.stringify({ ok: true, token: t }));
+    }
+    // M3a: account login {user,password}
+    return handleAccountLogin(req, res, u, AUTH_CTX, b);
   }
+  // M3a: account routes (register/logout/me/ticket/verify/reset/discord)
+  if (AUTH_PATHS.includes(p) || p.startsWith('/api/discord/')) return handleAuthApi(req, res, u, AUTH_CTX);
   if (!authed(req)) { res.writeHead(401); return res.end(JSON.stringify({ ok: false, err: 'unauthorized' })); }
   if (req.method === 'GET' && p === '/api/players') {
     const list = db
@@ -279,7 +321,18 @@ const wss = new WebSocketServer({
     }
   },
 });
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  // M3a (SPEC §9.1): guest access removed. Every socket must present a
+  // single-use ticket from POST /api/ticket (/ws?ticket=<t>). The ticket is
+  // validated + consumed here and the socket is bound to the account.
+  let ticket = '';
+  try { ticket = new URL(req.url, 'http://x').searchParams.get('ticket') || ''; } catch { /* no ticket */ }
+  let acct = null;
+  if (db) {
+    const trow = consumeTicket(db, ticket);
+    if (trow) { const a = getAccountById(db, trow.account_id); if (a) acct = a; }
+  }
+  if (!acct) { try { ws.close(4001, 'auth-required'); } catch { /* ignore */ } return; }
   const p = {
     id: nextId++, ws, name: null, faction: 0,
     x: 0, z: 0, h: 0, sp: 0, vx: 0, vz: 0, hp: 100, lv: 1, xp: 0, loot: 0, admin: false,
@@ -288,6 +341,8 @@ wss.on('connection', (ws) => {
     qIdx: 0, qProg: 0, auto: true, skillCd: {}, boostUntil: 0,
     // economy: coins + cargo hold + docked-island index (-1 = not docked)
     coins: 200, cargo: {}, dk: -1, reefMsgAt: 0,
+    // M3a: account binding
+    accountId: acct.id, captain: acct.captain,
   };
   // M2 security (AUDIT §9.4): per-connection rate limit. Legitimate traffic is
   // ~15 Hz input + occasional actions (well under this); anything above is a
@@ -301,15 +356,16 @@ wss.on('connection', (ws) => {
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (m.t === 'join' && !p.joined) {
       p.joined = true;
-      p.name = String(m.name || 'Sailor').slice(0, 16);
+      // M3a: identity IS the account — the server enforces the captain name and
+      // ignores any client-sent name (closes the name-spoofing / account-takeover
+      // hole from AUDIT §9.1). Guest access is gone; the ticket proved identity.
+      p.name = acct.captain;
       p.faction = [0, 1, 2].includes(m.faction) ? m.faction : 0;
-      // M2 KNOWN GAP (AUDIT §9.1): identity is name-only — anyone can join using an
-      // existing name and inherit that account's level/loot/admin flag. A proper fix
-      // (accounts bound to a secret) is the M3 gate; do NOT expose this server
-      // publicly until then. See docs/PROGRESS.md "M3 plan".
-      const old = load(p.name);
+      const old = loadForAccount(p.name, acct.id);
       if (old) { Object.assign(p, { faction: old.faction ?? p.faction, x: old.x, z: old.z, lv: old.lv, xp: old.xp, loot: old.loot, admin: old.admin }); }
       else {
+        // fresh character for this account — never claim orphaned name-only rows
+        p.name = freeName(p.name);
         const isl = ISLANDS[p.faction];
         p.x = isl.x * 0.965; p.z = isl.z * 0.965; p.h = Math.atan2(-p.x, -p.z);
       }
