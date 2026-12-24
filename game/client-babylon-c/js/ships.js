@@ -9,7 +9,189 @@
 // used for every ship; otherwise a procedural SoT-style sloop is built.
 import { FACTIONS } from '/shared/world.js';
 
+// Dev-only: ?devmove fakes speed 6 m/s for wake + spray so the trail is
+// visible in headless screenshots (devui keeps the ship stationary).
+const DEV_MOVE = typeof location !== 'undefined' && location.search.includes('devmove');
+
+// Dev-only diagnostics (?dbg): frame counter + last uncaught error.
+let __frames = 0;
+let __err = 'none';
+if (typeof window !== 'undefined') {
+  window.addEventListener('error', (e) => { __err = `${e.message} @${e.lineno || 0}`; });
+}
+
 let sloopTpl = null; // { root, meshes } template — cloned per ship
+
+// ============================================================
+// PROCEDURAL SURFACE TEXTURES (cached per scene — no external downloads).
+// wood: warm aged planks with grain streaks, seam lines and per-plank tone
+// jitter (reads as sheen variation under the sun); sail: off-white canvas with
+// fine weave, horizontal seams and a soft top→bottom shading gradient; foam:
+// radial-gradient flare sprite for the bow-spray particles.
+// ============================================================
+const texCache = new Map(); // scene -> { wood, sail, foam }
+function surfaceTextures(scene) {
+  let t = texCache.get(scene);
+  if (t) return t;
+  const wood = new BABYLON.DynamicTexture('woodTex', { width: 256, height: 256 }, scene, true);
+  {
+    const c = wood.getContext();
+    c.fillStyle = '#7a5230';
+    c.fillRect(0, 0, 256, 256);
+    for (let r = 0; r < 8; r++) {
+      const y = r * 32;
+      const tone = 0.8 + (Math.sin(r * 127.1) * 0.5 + 0.5) * 0.4; // deterministic per-plank jitter
+      c.fillStyle = `rgb(${Math.round(122 * tone)},${Math.round(82 * tone)},${Math.round(48 * tone)})`;
+      c.fillRect(0, y, 256, 32);
+      c.strokeStyle = 'rgba(58,36,18,0.28)'; // grain streaks
+      c.lineWidth = 1;
+      for (let g = 0; g < 5; g++) {
+        const gy = y + 4 + ((g * 37 + r * 13) % 26);
+        c.beginPath();
+        c.moveTo(0, gy);
+        for (let x = 0; x <= 256; x += 32) c.lineTo(x, gy + Math.sin(x * 0.05 + g + r) * 1.5);
+        c.stroke();
+      }
+      c.fillStyle = 'rgba(28,17,8,0.55)'; // plank seam
+      c.fillRect(0, y, 256, 2);
+    }
+    wood.update();
+  }
+  const sail = new BABYLON.DynamicTexture('sailTex', { width: 128, height: 128 }, scene, true);
+  {
+    const c = sail.getContext();
+    c.fillStyle = '#efe9db';
+    c.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 900; i++) { // fine weave noise
+      const x = (i * 73) % 128, y = (i * 151) % 128;
+      c.fillStyle = i % 2 ? 'rgba(255,255,255,0.06)' : 'rgba(118,108,88,0.06)';
+      c.fillRect(x, y, 1, 1);
+    }
+    c.fillStyle = 'rgba(140,128,104,0.35)'; // horizontal panel seams
+    for (let y = 21; y < 128; y += 22) c.fillRect(0, y, 128, 1);
+    const gr = c.createLinearGradient(0, 0, 0, 128); // soft shading: lit top, shaded foot
+    gr.addColorStop(0, 'rgba(255,255,255,0.12)');
+    gr.addColorStop(0.55, 'rgba(0,0,0,0)');
+    gr.addColorStop(1, 'rgba(70,60,45,0.20)');
+    c.fillStyle = gr;
+    c.fillRect(0, 0, 128, 128);
+    sail.update();
+  }
+  const foam = new BABYLON.DynamicTexture('foamTex', { width: 64, height: 64 }, scene, true);
+  {
+    const c = foam.getContext();
+    const gr = c.createRadialGradient(32, 32, 2, 32, 32, 30);
+    gr.addColorStop(0, 'rgba(255,255,255,1)');
+    gr.addColorStop(0.5, 'rgba(240,248,255,0.55)');
+    gr.addColorStop(1, 'rgba(255,255,255,0)');
+    c.fillStyle = gr;
+    c.fillRect(0, 0, 64, 64);
+    foam.update();
+    foam.hasAlpha = true;
+  }
+  t = { wood, sail, foam };
+  texCache.set(scene, t);
+  return t;
+}
+
+// Aged-wood / canvas material: procedural texture tinted toward the faction
+// colour, small warm specular for sheen, and an emissive lift so faces turned
+// away from the sun read as wood/canvas instead of a black blob (the old flat
+// dark hull went pure black on the camera side).
+function woodMat(scene, tex, tint, lift) {
+  const m = new BABYLON.StandardMaterial('shipWood', scene);
+  m.diffuseTexture = tex;
+  m.diffuseColor = tint;
+  m.specularColor = new BABYLON.Color3(0.10, 0.085, 0.06);
+  m.specularPower = 24;
+  m.emissiveColor = tint.scale(lift);
+  return m;
+}
+function sailMat(scene, tex, tint) {
+  const m = new BABYLON.StandardMaterial('shipSail', scene);
+  m.diffuseTexture = tex;
+  m.diffuseColor = tint;
+  m.specularColor = new BABYLON.Color3(0.04, 0.04, 0.04);
+  m.emissiveColor = tint.scale(0.24); // keeps the shaded (camera-side) face off-white, not gray
+  m.backFaceCulling = false;
+  return m;
+}
+
+// ============================================================
+// BOW SPRAY + HULL FOAM — lightweight ParticleSystem pair parented to the ship
+// root (isLocal so the spray follows heading). Emits only above ~2 m/s, rate
+// scaled by speed. Degrades gracefully: the foam sprite is a procedural
+// radial-gradient DynamicTexture, no external download.
+// ============================================================
+const sprays = new WeakMap(); // ship root -> { bow, foam, obs }
+function attachSpray(scene, root) {
+  const tex = surfaceTextures(scene).foam;
+  const mk = (name, cap, pos, minB, maxB, d1, d2, size, life, alpha) => {
+    const em = BABYLON.MeshBuilder.CreateBox(name + 'Em', { size: 0.01 }, scene);
+    em.parent = root;
+    em.isVisible = false;
+    em.isPickable = false;
+    em.position.copyFrom(pos);
+    const ps = new BABYLON.ParticleSystem(name, cap, scene);
+    ps.particleTexture = tex;
+    ps.emitter = em;
+    ps.isLocal = true;
+    ps.minEmitBox = minB;
+    ps.maxEmitBox = maxB;
+    ps.direction1 = d1;
+    ps.direction2 = d2;
+    ps.minSize = size[0];
+    ps.maxSize = size[1];
+    ps.minLifeTime = life[0];
+    ps.maxLifeTime = life[1];
+    ps.emitRate = 0;
+    ps.blendMode = BABYLON.ParticleSystem.BLENDMODE_STANDARD;
+    ps.gravity = new BABYLON.Vector3(0, -9.81, 0);
+    ps.color1 = new BABYLON.Color4(1, 1, 1, alpha);
+    ps.color2 = new BABYLON.Color4(0.92, 0.97, 1, alpha * 0.8);
+    ps.colorDead = new BABYLON.Color4(1, 1, 1, 0);
+    ps.minEmitPower = 1;
+    ps.maxEmitPower = 2.2;
+    ps.updateSpeed = 0.016;
+    ps.start();
+    return ps;
+  };
+  const bow = mk('bowSpray', 140,
+    new BABYLON.Vector3(0, 0.9, 7.6),
+    new BABYLON.Vector3(-0.7, -0.2, -0.5), new BABYLON.Vector3(0.7, 0.4, 0.6),
+    new BABYLON.Vector3(-1.6, 2.2, 0.6), new BABYLON.Vector3(1.6, 4.6, 2.6),
+    [0.5, 1.5], [0.45, 0.9], 0.75);
+  const foam = mk('hullFoam', 90,
+    new BABYLON.Vector3(0, 0.25, 4.5),
+    new BABYLON.Vector3(-2.2, -0.1, -3.5), new BABYLON.Vector3(2.2, 0.2, 4.5),
+    new BABYLON.Vector3(-0.6, 0.4, -1.2), new BABYLON.Vector3(0.6, 1.0, 0.4),
+    [0.8, 2.2], [0.6, 1.2], 0.35);
+  const obs = scene.onBeforeRenderObservable.add(() => {
+    __frames++;
+    if (root.isDisposed()) { scene.onBeforeRenderObservable.remove(obs); return; }
+    let sp = (root.userData && root.userData.sp) || 0;
+    if (DEV_MOVE) sp = Math.max(Math.abs(sp), 6);
+    bow.emitRate = Math.max(0, Math.min(220, (sp - 2) * 45));
+    foam.emitRate = Math.max(0, Math.min(90, (sp - 1) * 16));
+  });
+  sprays.set(root, { bow, foam, obs });
+  if (typeof location !== 'undefined' && location.search.includes('dbg')) {
+    const el = document.createElement('div');
+    el.style.cssText = 'position:fixed;top:120px;left:16px;z-index:99;background:#000c;color:#0f0;font:11px monospace;padding:4px 8px;pointer-events:none';
+    document.body.appendChild(el);
+    setInterval(() => {
+      el.textContent = `bow rate=${bow.emitRate.toFixed(0)} active=${bow.getActiveCount()} started=${bow.isStarted()} | frames=${__frames} err=${__err}`;
+    }, 500);
+  }
+}
+function disposeSpray(scene, root) {
+  const s = sprays.get(root);
+  if (!s) return;
+  scene.onBeforeRenderObservable.remove(s.obs);
+  s.bow.dispose();
+  s.foam.dispose();
+  sprays.delete(root);
+}
 
 function collectMeshes(root) {
   const out = [];
@@ -157,6 +339,7 @@ export function buildSloop(scene, factionId) {
   if (sloopTpl) {
     const root = new BABYLON.TransformNode('ship', scene);
     cloneNode(sloopTpl, root, scene);
+    attachSpray(scene, root);
     return root;
   }
   // --- procedural SoT-style sloop fallback (1:1 port of the Three version) ---
@@ -169,12 +352,16 @@ export function buildSloop(scene, factionId) {
     if (emissive) m.emissiveColor = BABYLON.Color3.FromHexString(hx(emissive)).scale(0.25);
     return m;
   };
-  const hullMat = mkMat(f.hull);
-  const woodMat = mkMat('#6b4a2b');
-  const sailMat = mkMat(f.sail);
-  sailMat.backFaceCulling = false; // DoubleSide in the Three client
-  const accMat = mkMat(f.accent, f.accent);
-  const deckMat = mkMat('#b99765');
+  // Aged-wood hull (warm brown, faction-stained), canvas sails, light deck.
+  // Emissive lifts keep the camera-side faces readable instead of black.
+  const tex = surfaceTextures(scene);
+  const WHITE = new BABYLON.Color3(1, 1, 1);
+  const tintOf = (hex, k) => BABYLON.Color3.Lerp(WHITE, BABYLON.Color3.FromHexString(hx(hex)), k);
+  const hullMat = woodMat(scene, tex.wood, tintOf(f.hull, 0.35), 0.22);
+  const mastMat = woodMat(scene, tex.wood, BABYLON.Color3.FromHexString('#8a613a'), 0.20);
+  const sailM = sailMat(scene, tex.sail, tintOf(f.sail, 0.5));
+  const accMat = mkMat(f.accent, f.accent); // faction trim keeps its pure colour
+  const deckMat = woodMat(scene, tex.wood, BABYLON.Color3.FromHexString('#c9a06a'), 0.20);
   const cannonMat = mkMat('#22252a');
 
   const g = new BABYLON.TransformNode('ship', scene);
@@ -201,18 +388,18 @@ export function buildSloop(scene, factionId) {
   box('deck', 4.1, 0.25, 11.5, deckMat, 0, 2.25, 0);
   // mast + top (crow's nest) + yard + wide square sail
   const mast = BABYLON.MeshBuilder.CreateCylinder('mast', { diameterTop: 0.3, diameterBottom: 0.44, height: 15, tessellation: 6 }, scene);
-  mast.material = woodMat; mast.parent = g; mast.position.set(0, 9.5, 1.2);
+  mast.material = mastMat; mast.parent = g; mast.position.set(0, 9.5, 1.2);
   const top = BABYLON.MeshBuilder.CreateCylinder('top', { diameterTop: 1.7, diameterBottom: 1.4, height: 0.5, tessellation: 8 }, scene);
-  top.material = woodMat; top.parent = g; top.position.set(0, 13.4, 1.2);
+  top.material = mastMat; top.parent = g; top.position.set(0, 13.4, 1.2);
   // Babylon torus already lies in XZ (axis Y) — the Three version needed rotation.x=π/2
   const topRail = BABYLON.MeshBuilder.CreateTorus('topRail', { diameter: 1.7, thickness: 0.12, tessellation: 12 }, scene);
-  topRail.material = woodMat; topRail.parent = g; topRail.position.set(0, 13.8, 1.2);
+  topRail.material = mastMat; topRail.parent = g; topRail.position.set(0, 13.8, 1.2);
   const yard = BABYLON.MeshBuilder.CreateCylinder('yard', { diameter: 0.18, height: 8.6, tessellation: 5 }, scene);
-  yard.material = woodMat; yard.parent = g;
+  yard.material = mastMat; yard.parent = g;
   yard.rotation.z = Math.PI / 2; yard.position.set(0, 12.4, 1.2);
   // curved sail: plane in XY, bulge +Z like the Three PlaneGeometry version
   const sail = BABYLON.MeshBuilder.CreatePlane('sail', { width: 8.2, height: 9.5, subdivisions: 8 }, scene);
-  sail.material = sailMat; sail.parent = g;
+  sail.material = sailM; sail.parent = g;
   {
     const pos = sail.getVerticesData(BABYLON.VertexBuffer.PositionKind);
     const idx = sail.getIndices();
@@ -230,7 +417,7 @@ export function buildSloop(scene, factionId) {
   sail.rotation.y = Math.PI / 2;
   // bowsprit
   const spr = BABYLON.MeshBuilder.CreateCylinder('spr', { diameterTop: 0.16, diameterBottom: 0.32, height: 6.5, tessellation: 5 }, scene);
-  spr.material = woodMat; spr.parent = g;
+  spr.material = mastMat; spr.parent = g;
   spr.rotation.x = Math.PI / 2.4; spr.position.set(0, 2.8, 11);
   // one cannon per side, barrels poking through the rails
   const c1 = BABYLON.MeshBuilder.CreateCylinder('c1', { diameterTop: 0.44, diameterBottom: 0.6, height: 2, tessellation: 8 }, scene);
@@ -245,6 +432,7 @@ export function buildSloop(scene, factionId) {
   flag.position.set(0.85, 16.8, 1.2);
 
   g.userData = { sail, flag };
+  attachSpray(scene, g);
   return g;
 }
 
@@ -347,7 +535,7 @@ void main(){
 const WAKE_FRAG = /* glsl */ `
 precision highp float;
 varying float va;
-void main(){ gl_FragColor = vec4(0.93, 0.97, 1.0, va); }
+void main(){ gl_FragColor = vec4(${typeof location !== 'undefined' && location.search.includes('dbg') ? '1.0, 0.0, 0.0, 1.0' : '0.93, 0.97, 1.0, va'}); }
 `;
 
 export function createWake(scene) {
@@ -382,10 +570,30 @@ export function createWake(scene) {
 
   const pts = []; // {x, z, h, sp, t}
   let lx = null, lz = null;
+  let vd = 0, vt = null; // dev-move virtual travel (?devmove)
+  let pushes = 0;
+  if (typeof location !== 'undefined' && location.search.includes('dbg')) {
+    const el = document.createElement('div');
+    el.style.cssText = 'position:fixed;top:150px;left:16px;z-index:99;background:#000c;color:#ff0;font:11px monospace;padding:4px 8px;pointer-events:none';
+    document.body.appendChild(el);
+    setInterval(() => {
+      el.textContent = `wake pts=${pts.length} pushes=${pushes} en=${mesh.isEnabled()} vis=${mesh.isVisible} ready=${mesh.material.isReady(mesh)} p0=${pos[0].toFixed(1)},${pos[2].toFixed(1)} a0=${col[3].toFixed(2)}`;
+    }, 500);
+  }
   return {
     mesh,
-    reset(x, z) { pts.length = 0; lx = x; lz = z; },
+    reset(x, z) { pts.length = 0; lx = x; lz = z; vd = 0; vt = null; },
     push(x, z, h, sp, now) {
+      pushes++;
+      if (DEV_MOVE) {
+        // dev-only: fake 6 m/s of travel so a stationary devui ship still lays
+        // a visible wake trail behind it in headless screenshots.
+        sp = Math.max(Math.abs(sp), 6);
+        vd += 6 * Math.min(0.1, vt === null ? 0 : (now - vt) / 1000);
+        vt = now;
+        x -= Math.sin(h) * vd;
+        z -= Math.cos(h) * vd;
+      }
       if (lx !== null && Math.hypot(x - lx, z - lz) > 40) { pts.length = 0; lx = null; } // teleport guard
       if (lx === null || Math.hypot(x - lx, z - lz) > 1.6) {
         pts.unshift({ x, z, h, sp, t: now });
@@ -406,19 +614,20 @@ export function createWake(scene) {
         const p = pts[i];
         const age = (now - p.t) / 1000;
         const d = i * 1.6; // metres behind the newest point
-        const spF = 0.45 + 0.55 * Math.min(1.2, Math.abs(p.sp) / 8);
-        // Kelvin widening, clamped to the hull half-beam (2.3 m) so the wake
-        // starts at the full transom width instead of a point behind the stern.
-        const hw = Math.min(9, Math.max(2.3, d * 0.354)) * spF;
+        const spF = 0.55 + 0.45 * Math.min(1.2, Math.abs(p.sp) / 8);
+        // Kelvin widening, clamped to the hull half-beam so the wake starts at
+        // the full transom width; slightly wider arms so a moving ship reads.
+        const hw = Math.min(9, Math.max(2.6, d * 0.42)) * spF;
         const px = Math.cos(p.h), pz = -Math.sin(p.h); // perpendicular to heading
-        let fade = Math.exp(-age / 9) * Math.max(0, 1 - d / 95) * Math.min(1, Math.abs(p.sp) / 4.5);
+        // speed gate softened (0.30 floor) so low-mid speeds still leave a trail
+        let fade = Math.exp(-age / 9) * Math.max(0, 1 - d / 95) * Math.min(1, 0.30 + Math.abs(p.sp) / 5);
         if (camPos) { // fade distant wakes into the sea fog instead of punching through
           const dCam = Math.hypot(p.x - camPos.x, p.z - camPos.z);
           const tt = Math.max(0, Math.min(1, (dCam - fogB) / (fogA - fogB)));
           fade *= 1 - tt * tt * (3 - 2 * tt);
         }
         const y = (wave ? wave(p.x, p.z) : 0) + 0.25;
-        const armA = fade * 0.80, midA = fade * 0.22;
+        const armA = fade * 0.95, midA = fade * 0.30;
         const o = i * 12;
         pos[o] = p.x + px * hw; pos[o + 1] = y; pos[o + 2] = p.z + pz * hw;
         pos[o + 3] = p.x + px * hw * 0.5; pos[o + 4] = y; pos[o + 5] = p.z + pz * hw * 0.5;
@@ -461,6 +670,7 @@ export class ShipNet {
   remove(id) {
     const s = this.map.get(id);
     if (!s) return;
+    disposeSpray(this.scene, s.g); // particle systems + observer before the meshes go
     // Ship geometry/materials are shared with the GLB template — only detach.
     for (const m of s.g.getChildMeshes()) m.dispose(false, false); // don't dispose shared geo/mats
     s.g.dispose();
@@ -490,6 +700,8 @@ export class ShipNet {
       s.g.position.set(x, waveFn ? waveFn(x, z) * 0.5 : 0, z);
       s.g.rotation.y = h;
       s.g.rotation.x = 0.04;
+      if (!s.g.userData) s.g.userData = {};
+      s.g.userData.sp = a.sp || 0; // drives the bow-spray particle rate
       // vC LOD: ships beyond 900 m are disabled; name tags stay visible.
       if (camPos) {
         const dCam = BABYLON.Vector3.Distance(s.g.position, camPos);

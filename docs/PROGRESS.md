@@ -26,6 +26,27 @@ Last updated: 2026-12-24 (session start)
 - Security holes above must be fixed before any public test (M2 gate).
 - Stack mismatch with spec (plain JS vs TypeScript/Vite) — see DECISIONS.md D-001.
 
+### 2026-12-24 (evening) — owner directives
+- Owner confirmed: the repo's FFT water (ocean-demo.js, playground #YX6IB8#758) is THE water — keep, off-limits for rework (DECISIONS D-004).
+- Owner directive: realistic boat physics → buoyancy heave/pitch/roll from analytic Gerstner sampling (D-005); assigned to ship agent.
+- Sky/sea pass committed. Island agent built ring-harbor home port (world.js, uncommitted); ship agent partial (ships.js, uncommitted). Both resumed with fix lists (black dckSail spike; physics).
+
+### 2026-12-24 (night) — server start/stop bats + desktop launcher
+- Owner request: "a start and stop server bat in the game file and a exe on my desktop."
+- Created `game/Start-Server.bat` (starts `node server\server.js` minimized, waits for port 8901, opens browser) and `game/Stop-Server.bat` (finds the PID listening on 8901 via `Get-NetTCPConnection` and stops only that process).
+- Built `game/tools/launcher/TheyDrown.cs` → compiled with .NET Framework csc → deployed `TheyDrown.exe` to Desktop and project root. Launcher finds the game folder (next to exe, else known path), starts the server if port 8901 is free, waits up to 30s, opens the browser.
+- **Bug found + fixed:** `findstr /r ":8901 .*LISTENING"` ORs the space-separated tokens (`":8901"` OR `".*LISTENING"`), so it matched every LISTENING line on the machine — Start wrongly reported "already running" and Stop would have killed unrelated system processes. Fixed with `/c:` (single pattern) in both new bats and in the pre-existing `Start-TheyDrown-BabylonC.bat`.
+- **Bug found + fixed:** bats were written with LF-only line endings, which breaks cmd.exe label parsing (`goto waitloop` → "batch label not found"). Converted all three bats to CRLF.
+- **Robustness:** replaced `timeout` (fails when stdin is redirected) with `ping -n 2 127.0.0.1` sleep in Start-Server.bat.
+- Verified end-to-end: fresh start → HTTP 200 (13602 bytes); already-running path; Stop kills exactly the right PID and frees the port; both exe copies (Desktop fallback path + project-root relative path) start the server and serve HTTP 200.
+
+### 2026-12-24 (night) — M1 home-port + ship merge, screenshot-verified
+- Merged the island agent's ring-harbor home port (`world.js`) and the ship agent's retextured sloop + bow spray / hull foam (`ships.js`).
+- Verified live via `.dev/cdp-probe.mjs` (headless Edge + CDP, SwiftShader): joined as Crown's Wake at Crownhold, `?cam=1` vantage. Scene graph confirms all props placed — lighthouse, hideout, treasure chest, 9 palms, boulders, 2 dock cannons, ship docked in the central lagoon. HUD, trade panel, quest tracker, skill bar all render.
+- **Bug found + fixed:** the dark-red world-edge `LinesMesh` (`world.js` border triangle) streaked across the sea/horizon as a debug artifact (LinesMesh ignores fog — same class as the already-removed L0/L1 lines). Disabled it in the 3D scene (`border.setEnabled(false)`); the boundary remains on the M chart (map.js) and is enforced by the server. Re-captured: clean, no red lines.
+- Note: headless SwiftShader has no WebGPU, so verification shots show the Gerstner fallback water; FFT water (untouched per D-004) renders on real GPUs.
+- Known follow-up (not blocking): the home-port terrain lathe reads low-poly/faceted at this vantage — candidate for the island baker pass (M5) or an M1 polish bump on lathe tessellation + normal smoothing.
+
 ## Next step
-1. Merge + screenshot-verify the three M1 agents' output.
-2. M2 prep: security fixes from AUDIT.md §9.
+1. M2 prep: security fixes from AUDIT.md §9 (identity, admin token, sessions, rate limits, skill 5, admin link).
+2. M1 polish: home-port terrain tessellation/smoothing; ship close-up wake pass.

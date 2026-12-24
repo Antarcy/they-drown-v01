@@ -15,6 +15,16 @@ Format: D-xxx | date | decision | options compared | rationale | measurements.
 - The client already ships the FFT ocean assets (`assets/ocean/*.wgsl`, spectrum EXR/JPG) from playground #YX6IB8#758, plus a Gerstner sea (`js/sea.js`) used by the legacy path. SPEC §4.2 requires FFT minimum quality + Gerstner WebGL2 fallback. Decision: verify which path the Babylon client actually runs, keep FFT where WebGPU is available, never delete the working water until the replacement is proven side by side.
 - License check pending (spec §1.1): verify playground #YX6IB8#758 and Popov72 OceanDemo licenses before shipping; record in CREDITS.md.
 
+## D-004 — Owner directive: the repo's FFT water IS the game's water
+- Date: 2026-12-24
+- Owner confirmed (repo github.com/Antarcy/they-drown): the water already in the repo — the FFT ocean from playground #YX6IB8#758, inlined as `js/ocean/ocean-demo.js` — is the water to keep. It stays primary on WebGPU and must not be replaced or restyled by fallback-path work.
+- Consequence: M1 sky/sea polish (weather.js/sea.js) applies to the WebGL2/Gerstner fallback path and the shared sky dome only; `ocean-demo.js` is off-limits for visual rework. On WebGPU machines the FFT water + its SkyBox remain as-is unless the owner asks otherwise.
+
+## D-005 — Boat physics: analytic Gerstner sampling drives heave/pitch/roll
+- Date: 2026-12-24
+- Owner directive: "make sure that the boat physic real". GPU FFT displacement is not CPU-samplable, so buoyancy samples the analytic Gerstner surface (`waveY` exported from `js/sea.js`): heave at hull center, pitch from fore/aft height difference, roll from port/starboard difference, with smoothing + damping so the ship rides swells instead of snapping to waves.
+- On WebGPU machines the visual water is FFT while physics uses the Gerstner surface; sea states are matched per weather preset so the motion reads correct. If FFT/CPU coupling is ever needed (M9), revisit.
+
 ## D-003 — Faction naming conflict between the two spec documents
 - Date: 2026-12-24
 - SPEC.md §3.5 names: The Drowned Company (teal/bone), The Gilded Crown (navy/gold), The Black Tide (black/crimson).
