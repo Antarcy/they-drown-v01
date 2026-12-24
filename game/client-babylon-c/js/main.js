@@ -141,19 +141,12 @@ const xh = document.getElementById('xh');
 let lastAim = null;
 // Right-drag orbit camera: hold the right button and drag to swing around the ship;
 // a quick right-click (no drag) still inspects. yaw/pitch glide home on release.
-const orbit = { active: false, dragged: false, startX: 0, startY: 0, lastX: 0, lastY: 0, yaw: 0, pitch: 0, yawT: 0, pitchT: 0 };
+const orbit = { active: false, dragged: false, pid: -1, startX: 0, startY: 0, lastX: 0, lastY: 0, yaw: 0, pitch: 0, yawT: 0, pitchT: 0 };
 let mapUI = null; // chart map (M) — created below, guarded in handlers until then
 addEventListener('mousemove', (e) => {
   lastAim = e;
   xh.style.left = e.clientX + 'px';
   xh.style.top = e.clientY + 'px';
-  if (orbit.active) {
-    const dx = e.clientX - orbit.lastX, dy = e.clientY - orbit.lastY;
-    orbit.lastX = e.clientX; orbit.lastY = e.clientY;
-    if (Math.abs(e.clientX - orbit.startX) + Math.abs(e.clientY - orbit.startY) > 6) orbit.dragged = true;
-    orbit.yawT -= dx * 0.005;
-    orbit.pitchT = Math.max(-0.75, Math.min(0.5, orbit.pitchT + dy * 0.004));
-  }
 });
 let cannonIdx = 1; // Long Gun by default; 1/2/3 switch cannon type
 addEventListener('keydown', (e) => {
@@ -174,23 +167,51 @@ function updCannonHud() {
     `[${cannonIdx + 1}] ${c.name} · ±${c.cone}° · ${c.range}m`;
 }
 updCannonHud();
-canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+// Block the browser context menu (capture phase) so a held right-button drag is never
+// hijacked by the OS menu — that "mouse stuck" feeling. Still allow it on inputs/textareas
+// (right-click paste) and links (open-in-new-tab) so normal browser UX isn't broken.
+document.addEventListener('contextmenu', (e) => {
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'A')) return;
+  e.preventDefault();
+}, true);
+// Right-drag orbit via pointer events: setPointerCapture keeps the drag alive even if
+// the cursor leaves the canvas, and a held right button registers reliably in every
+// browser. Left-click fire stays on mousedown below (untouched).
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.button !== 2) return; // left button is handled by mousedown
+  orbit.active = true; orbit.dragged = false; orbit.pid = e.pointerId;
+  orbit.startX = orbit.lastX = e.clientX;
+  orbit.startY = orbit.lastY = e.clientY;
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* capture is an enhancement — window listeners below cover the drag if it fails */ }
+  e.preventDefault();
+});
 canvas.addEventListener('mousedown', (e) => {
-  if (e.button === 2) {
-    // Begin a potential orbit drag; inspect fires on mouseup only if it never dragged.
-    orbit.active = true; orbit.dragged = false;
-    orbit.startX = orbit.lastX = e.clientX;
-    orbit.startY = orbit.lastY = e.clientY;
-    return;
-  }
+  if (e.button === 2) return; // right button is the orbit, handled by pointerdown
+  if (orbit.active) return; // no accidental fire while orbit-dragging
   if (myShip) fire(e);
 });
-addEventListener('mouseup', (e) => {
-  if (e.button === 2 && orbit.active) {
-    orbit.active = false;
-    if (!orbit.dragged) inspect(e); // quick right-click = inspect
-    orbit.yawT = 0; orbit.pitchT = 0; // glide back to the follow cam
-  }
+addEventListener('pointermove', (e) => {
+  if (!orbit.active || e.pointerId !== orbit.pid) return; // only the orbiting pointer drives it
+  const dx = e.clientX - orbit.lastX, dy = e.clientY - orbit.lastY;
+  orbit.lastX = e.clientX; orbit.lastY = e.clientY;
+  if (Math.abs(e.clientX - orbit.startX) + Math.abs(e.clientY - orbit.startY) > 6) orbit.dragged = true;
+  orbit.yawT -= dx * 0.005;
+  orbit.pitchT = Math.max(-0.75, Math.min(0.5, orbit.pitchT + dy * 0.004));
+});
+addEventListener('pointerup', (e) => {
+  if (!orbit.active || e.button !== 2 || e.pointerId !== orbit.pid) return;
+  orbit.active = false; orbit.pid = -1;
+  try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+  if (!orbit.dragged) inspect(e); // quick right-click = inspect
+  orbit.yawT = 0; orbit.pitchT = 0; // glide back to the follow cam
+});
+// If the browser cancels the pointer (OS gesture, etc.) the drag is over — reset so the
+// camera can never stay latched in orbit mode.
+addEventListener('pointercancel', (e) => {
+  if (!orbit.active || e.pointerId !== orbit.pid) return;
+  orbit.active = false; orbit.pid = -1;
+  orbit.yawT = 0; orbit.pitchT = 0;
 });
 
 // ---------- chart map (M) ----------
