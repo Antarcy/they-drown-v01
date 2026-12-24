@@ -898,17 +898,22 @@ if (location.search.includes('devui')) {
 if (location.search.includes('probe')) {
   setTimeout(() => {
     const rows = [];
+    const vp = camera.viewport.toGlobal(engine.getRenderWidth(), engine.getRenderHeight());
+    const ident = BABYLON.Matrix.Identity();
     for (const m of scene.meshes) {
       if (!m.isEnabled() || !m.isVisible) continue;
-      const d = BABYLON.Vector3.Distance(m.getAbsolutePosition(), camera.position);
-      if (d > 9000) continue;
-      rows.push(`${m.name} d=${Math.round(d)} mat=${m.material ? m.material.name : '-'} vis=${m.isVisible}`);
-      if (rows.length > 45) break;
+      const ap = m.getAbsolutePosition();
+      const d = BABYLON.Vector3.Distance(ap, camera.position);
+      if (d > 9000 || d < 2500) continue; // far band only — we're hunting horizon artifacts
+      const sp = BABYLON.Vector3.Project(ap, ident, scene.getTransformMatrix(), vp);
+      if (sp.x < 0 || sp.x > 1280 || sp.y < 0 || sp.y > 800) continue;
+      rows.push(`${m.name} d=${Math.round(d)} s=${Math.round(sp.x)},${Math.round(sp.y)} mat=${m.material ? m.material.name : '-'}`);
+      if (rows.length > 60) break;
     }
     const el = document.createElement('div');
     el.style.cssText = 'position:fixed;top:44px;left:16px;z-index:99;background:#000000d0;border:1px solid #c9a22766;border-radius:8px;padding:6px 10px;font:10px/1.5 Consolas,monospace;color:#ffe9a8;pointer-events:none;max-width:520px;white-space:pre-wrap';
     el.textContent = rows.join('\n');
     document.body.appendChild(el);
-  }, 6000);
+  }, 24000);
 }
 })();

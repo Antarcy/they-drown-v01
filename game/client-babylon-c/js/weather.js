@@ -20,10 +20,22 @@ precision highp float;
 varying vec3 vD;
 uniform vec3 uTop;
 uniform vec3 uHor;
-const vec3 uSun = vec3(-0.5177, 0.7766, 0.3883); // normalize(-0.4,0.6,0.3)
+uniform vec3 uHaze;    // warm band hugging the horizon (softens the sky/sea seam)
+uniform vec3 uSunDir;  // normalized direction TOWARD the sun
 void main(){
-  vec3 c=mix(uHor,uTop,pow(clamp(vD.y,0.0,1.0),0.55));
-  c+=vec3(1.0,0.93,0.75)*pow(max(dot(vD,uSun),0.0),90.0)*1.6;
+  // clamp y to the sea's fog-sample height so the dome below the horizon is
+  // EXACTLY the color the sea fogs into — the seam disappears.
+  float y=max(vD.y,0.02);
+  // 3-stop gradient: warm horizon -> deep zenith (steeper curve = richer blue)
+  vec3 c=mix(uHor,uTop,pow(clamp(y,0.0,1.0),0.42));
+  // haze band: exponential falloff toward the horizon melts the hard line
+  float hz=exp(-y*10.0);
+  c=mix(c,uHaze,hz*0.45);
+  // sun disc + two-lobe glow aligned with the light direction
+  float s=max(dot(vD,uSunDir),0.0);
+  c+=vec3(1.0,0.93,0.74)*pow(s,900.0)*2.4;   // crisp disc
+  c+=vec3(1.0,0.86,0.62)*pow(s,48.0)*0.38;   // inner glow
+  c+=vec3(1.0,0.80,0.56)*pow(s,7.0)*0.14;    // wide warm scatter
   gl_FragColor=vec4(c,1.0);
 }
 `;
@@ -49,6 +61,7 @@ uniform float uFog;
 uniform float uClear;
 uniform float uFar;
 uniform vec2 uPlayer;
+uniform vec3 uCloudCol;
 float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
   return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
@@ -58,7 +71,8 @@ void main(){
   float hole=smoothstep(uClear,uFar,d);           // clear around player
   float n=fbm(vW.xz*0.004+vec2(uTime*0.02,uTime*0.013));
   float a=uFog*hole*smoothstep(0.35,0.75,n);
-  gl_FragColor=vec4(vec3(0.82,0.86,0.92),a*0.8);
+  a*=1.0-smoothstep(uFar*0.55,uFar*0.95,d);  // fade the far rim: keep the horizon seam clean
+  gl_FragColor=vec4(uCloudCol,a*0.8);
 }
 `;
 
@@ -75,15 +89,18 @@ export function createWeather(scene) {
   sky.isPickable = false;
   const skyMat = new BABYLON.ShaderMaterial('skyCMat', scene, 'tdSkyC', {
     attributes: ['position'],
-    uniforms: ['worldViewProjection', 'uTop', 'uHor'],
+    uniforms: ['worldViewProjection', 'uTop', 'uHor', 'uHaze', 'uSunDir'],
   });
   skyMat.backFaceCulling = false;
   skyMat.disableDepthWrite = true;
   sky.material = skyMat;
-  const skyTop = BABYLON.Color3.FromHexString('#3d7ec2');
-  const skyHor = BABYLON.Color3.FromHexString('#bfd9ee');
-  skyMat.setColor3('uTop', skyTop);
-  skyMat.setColor3('uHor', skyHor);
+  // Sun direction toward the light (matches the DirectionalLight below):
+  // normalize(-0.4, 0.6, 0.3) — fixed, pleasing azimuth/elevation.
+  skyMat.setVector3('uSunDir', new BABYLON.Vector3(-0.5121, 0.7682, 0.3841));
+  // initial BREEZE palette (set() overrides on first weather message)
+  skyMat.setColor3('uTop', BABYLON.Color3.FromHexString('#124a98'));
+  skyMat.setColor3('uHor', BABYLON.Color3.FromHexString('#6ba0cc'));
+  skyMat.setColor3('uHaze', BABYLON.Color3.FromHexString('#dcc49c'));
 
   // --- lights ---
   const sun = new BABYLON.DirectionalLight('sunC', new BABYLON.Vector3(0.512, -0.768, -0.384), scene);
@@ -101,7 +118,7 @@ export function createWeather(scene) {
   clouds.position.y = 150;
   const cloudMat = new BABYLON.ShaderMaterial('cloudCMat', scene, 'tdCloudC', {
     attributes: ['position'],
-    uniforms: ['world', 'worldViewProjection', 'uTime', 'uFog', 'uPlayer', 'uClear', 'uFar'],
+    uniforms: ['world', 'worldViewProjection', 'uTime', 'uFog', 'uPlayer', 'uClear', 'uFar', 'uCloudCol'],
   });
   cloudMat.backFaceCulling = false;
   cloudMat.disableDepthWrite = true;
@@ -113,26 +130,35 @@ export function createWeather(scene) {
   cloudMat.setFloat('uClear', 260);
   cloudMat.setFloat('uFar', 900);
   cloudMat.setVector2('uPlayer', new BABYLON.Vector2(0, 0));
+  cloudMat.setColor3('uCloudCol', BABYLON.Color3.FromHexString('#e2e9f0'));
 
+  // Per-state palettes: sky top/horizon/haze + war-fog cloud tint + sea ramp
+  // (sea.js reads globalThis.__tdSkyPal each frame to stay in sync).
+  // Gameplay values (sunI/hemiI) unchanged from the old table.
   const PRESET = {
-    CALM:    { top: '#3d7ec2', hor: '#bfd9ee', sunI: 2.2, hemiI: 0.95 },
-    BREEZE:  { top: '#35729f', hor: '#aecfe4', sunI: 1.9, hemiI: 0.9 },
-    GALE:    { top: '#2c4a66', hor: '#8fa8bc', sunI: 1.2, hemiI: 0.7 },
-    TEMPEST: { top: '#1d2a38', hor: '#5d707f', sunI: 0.6, hemiI: 0.5 },
+    CALM:    { top: '#0f4aa0', hor: '#6fa8d4', haze: '#e8d2a8', cloud: '#f0f4f8', deep: '#0d4d80', shallow: '#1fb3a8', sunI: 2.2, hemiI: 0.95 },
+    BREEZE:  { top: '#124a98', hor: '#6ba0cc', haze: '#dcc49c', cloud: '#e2e9f0', deep: '#0b4068', shallow: '#199c9e', sunI: 1.9, hemiI: 0.9 },
+    GALE:    { top: '#1a3a5c', hor: '#587892', haze: '#9fb0ba', cloud: '#a2b2c0', deep: '#0a3352', shallow: '#137c82', sunI: 1.2, hemiI: 0.7 },
+    TEMPEST: { top: '#0d1722', hor: '#37485a', haze: '#5f6d77', cloud: '#5e6c78', deep: '#072033', shallow: '#0d5a62', sunI: 0.6, hemiI: 0.5 },
   };
   const tmpTarget = new BABYLON.Vector3();
+  const c3 = (hex) => BABYLON.Color3.FromHexString(hex);
 
   return {
     sun,
     set(w) {
       const p = PRESET[w.state] || PRESET.BREEZE;
-      skyMat.setColor3('uTop', BABYLON.Color3.FromHexString(p.top));
-      skyMat.setColor3('uHor', BABYLON.Color3.FromHexString(p.hor));
+      skyMat.setColor3('uTop', c3(p.top));
+      skyMat.setColor3('uHor', c3(p.hor));
+      skyMat.setColor3('uHaze', c3(p.haze));
+      cloudMat.setColor3('uCloudCol', c3(p.cloud));
       sun.intensity = p.sunI * w.sun * 0.5;   // Three->Babylon intensity scale
       hemi.intensity = p.hemiI * 0.6;
       cloudMat.setFloat('uFog', w.fog);
       cloudMat.setFloat('uFar', w.vis);
       cloudMat.setFloat('uClear', 260 + (1 - w.fog) * 240);
+      // shared palette for the sea shader (sky reflection + water ramp sync)
+      globalThis.__tdSkyPal = { key: w.state, top: p.top, hor: p.hor, haze: p.haze, deep: p.deep, shallow: p.shallow };
     },
     update(t, px, pz) {
       cloudMat.setFloat('uTime', t);
