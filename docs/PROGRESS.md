@@ -59,6 +59,12 @@ Fixed the AUDIT.md §9 holes; verified with `.dev/m2-security-test.mjs` (7/7 pas
 - **Identity takeover** (name-only join inherits level/loot/admin) is a KNOWN GAP, documented at the join handler — real accounts bound to a secret are the **M3 gate**; server must not be exposed publicly until then.
 - README admin-token docs updated.
 
+### 2026-12-24 (night) — asset showroom website (owner directive)
+- Built `game/client-babylon-c/showroom.html`, served at **`/showroom`** (new server route). Shows all **42 GLB assets** in `assets/models/full/` grouped into Ships & Boats (18), Sea Creatures (9), Characters (4), Environment & Props (11).
+- Single-viewer design (one model at a time → low memory/GPU): auto-fit camera (bounding-box recenter + radius), orbit/pan/zoom, auto-rotate, wireframe toggle, reset, prev/next + ←/→ keys, live search, `?asset=<id>` deep links. Dark showroom look: grid floor, shadow-catcher ground, 3-point lights + IBL environment, soft shadows. HUD shows category / tri count / dimensions.
+- Screenshot-verified via CDP: pirate-ship and kraken-sea-monster both render correctly; sidebar selection + deep-link switching work.
+- Note: some creature/prop models ship with plain untextured materials — the showroom shows the assets as-is.
+
 ## Next step
 1. **M3 gate: real accounts** (identity bound to a secret) before any public test — see AUDIT §9.1.
 2. M1 polish: home-port terrain tessellation/smoothing; ship close-up wake pass.

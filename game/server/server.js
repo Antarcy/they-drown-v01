@@ -175,7 +175,8 @@ const server = http.createServer((req, res) => {
   if (p.startsWith('/api/')) return api(req, res, u);
   let file = null;
   // client-babylon-c is THE main client (old clients deleted 2026-12-23)
-  if (p === '/' || p === '/index.html') file = path.join(GAME, 'client-babylon-c', 'index.html');
+  if (p === '/showroom' || p === '/showroom/') file = path.join(GAME, 'client-babylon-c', 'showroom.html'); // asset showroom (owner directive)
+  else if (p === '/' || p === '/index.html') file = path.join(GAME, 'client-babylon-c', 'index.html');
   else if (p.startsWith('/client/')) file = path.join(GAME, 'client-babylon-c', p.slice(8)); // client-internal fetches use /client/…
   else if (p.startsWith('/babylon-c/')) file = path.join(GAME, 'client-babylon-c', p.slice(11)); // Babylon port vC — main edition
   else if (p.startsWith('/admin/')) file = path.join(GAME, 'admin', p.slice(7));
