@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>They Drown — Spectator</title>
+<style>
+  :root{ --bg:#06121e; --panel:#0c1c2ccc; --line:#ffffff1c; --gold:#c9a227; --txt:#dfe8f2; }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font-family:'Segoe UI',system-ui,sans-serif;overflow:hidden}
+  #top{position:fixed;top:0;left:0;right:0;z-index:5;display:flex;gap:10px;align-items:center;
+       padding:8px 14px;background:linear-gradient(#0a1826f2,#0a1826d9);border-bottom:1px solid var(--line)}
+  #top .title{font-size:14px;letter-spacing:3px;color:var(--gold);font-weight:700;white-space:nowrap}
+  select,button{background:#122232;border:1px solid #ffffff2a;color:#fff;border-radius:6px;padding:6px 10px;font-size:13px}
+  button{cursor:pointer}
+  button.gold{background:var(--gold);color:#161616;border:none;font-weight:700}
+  #status{margin-left:auto;font-size:12px;display:flex;align-items:center;gap:6px;white-space:nowrap}
+  #dot{width:9px;height:9px;border-radius:50%;background:#833;display:inline-block}
+  #dot.on{background:#4fc47f}
+  #stage{position:fixed;inset:0}
+  canvas{display:block;width:100vw;height:100vh}
+  #info{position:fixed;left:14px;bottom:14px;z-index:5;min-width:250px;max-width:330px;
+        background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;backdrop-filter:blur(4px)}
+  #info h2{margin:0 0 2px;font-size:16px;letter-spacing:1px}
+  #info .fac{font-size:12px;opacity:.85;margin-bottom:8px}
+  .kv{display:flex;justify-content:space-between;font-size:12px;margin:3px 0}
+  .kv b{font-weight:600}
+  #hpbar{height:8px;background:#ffffff14;border-radius:4px;overflow:hidden;margin:6px 0 2px}
+  #hpfill{height:100%;width:100%;background:linear-gradient(90deg,#3fae6a,#7ee08a);border-radius:4px;transition:width .2s}
+  #hint{position:fixed;right:14px;bottom:14px;z-index:5;font-size:11px;opacity:.55;background:var(--panel);
+        border:1px solid var(--line);border-radius:8px;padding:8px 10px;text-align:right}
+  #err{position:fixed;inset:0;display:none;place-items:center;z-index:9;background:#06121eee;text-align:center}
+  #err div{max-width:420px;font-size:14px;line-height:1.6}
+  #err a{color:var(--gold)}
+</style>
+</head>
+<body>
+<div id="top">
+  <span class="title">⚓ SPECTATOR</span>
+  <label style="font-size:12px;opacity:.8">target</label>
+  <select id="tgt"></select>
+  <button id="prev" title="previous target">◀</button>
+  <button id="next" title="next target">▶</button>
+  <button id="zoomIn">＋</button><button id="zoomOut">－</button>
+  <button class="gold" id="back">Admin UI</button>
+  <span id="status"><span id="dot"></span><span id="stxt">connecting…</span></span>
+</div>
+<div id="stage"><canvas id="cv"></canvas></div>
+
+<div id="info">
+  <h2 id="iName">—</h2>
+  <div class="fac" id="iFac">no target — pick one above</div>
+  <div id="hpbar"><div id="hpfill"></div></div>
+  <div class="kv"><span>Hull</span><b id="iHp">–</b></div>
+  <div class="kv"><span>Layer</span><b id="iLayer">–</b></div>
+  <div class="kv"><span>Level</span><b id="iLv">–</b></div>
+  <div class="kv"><span>Loot</span><b id="iLoot">–</b></div>
+  <div class="kv"><span>Coins</span><b id="iCoins">–</b></div>
+  <div class="kv"><span>Speed</span><b id="iSp">–</b></div>
+  <div class="kv"><span>Entities in view of server</span><b id="iEnts">–</b></div>
+</div>
+<div id="hint">wheel = zoom · ◀ ▶ = cycle targets<br>follow is automatic · admin-only tool</div>
+<div id="err"><div id="errmsg"></div></div>
+
+<script>
+'use strict';
+// ---------- config / constants (self-contained; faction palette mirrors shared/world.js FACTIONS) ----------
+const FAC_CSS  = ['#3f74c9', '#c0574a', '#5fa08f'];              // hull: Crown / Company / Choir
+const FAC_NAME = ["The Crown's Wake", 'The Drowned Company', 'The Abyssal Choir'];
+const PVE_CSS = '#9aa3ad', MON_CSS = '#7fd0d8', ELITE_CSS = '#c9a227';
+
+// resilient layer names: try the shared world module (served same-origin), fall back to plain numbers
+let LAYER_NAMES = [];
+(async () => { try { const m = await import('/shared/world.js'); if (m && m.LAYERS) LAYER_NAMES = m.LAYERS.map((l) => l.name || ''); } catch { /* either world.js version — numbers still shown */ } })();
+
+// ---------- state ----------
+let token = new URLSearchParams(location.search).get('ticket') || localStorage.getItem('td_admin') || '';
+let ws = null, authed = false, retryAt = 0;
+let ents = new Map();          // id -> entity (latest sspec)
+let playersList = [];          // cached player ents for the dropdown (rebuilt ~2/s)
+let target = null;             // current target id
+let wanted = new URLSearchParams(location.search).get('target'); // deep link ?target=
+let wantedApplied = false;
+const cam = { x: 0, z: 0, init: false };
+let zoom = 0.35;               // pixels per meter
+let lastEntsAt = 0, lastRebuild = 0;
+
+const $ = (id) => document.getElementById(id);
+const cv = $('cv'), ctx2d = cv.getContext('2d');
+function fit() { cv.width = innerWidth * devicePixelRatio; cv.height = innerHeight * devicePixelRatio; ctx2d.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0); }
+addEventListener('resize', fit); fit();
+
+function setStatus(on, txt) { $('dot').className = on ? 'on' : ''; $('stxt').textContent = txt; }
+function fatal(msg) { $('errmsg').innerHTML = msg; $('err').style.display = 'grid'; }
+
+// ---------- websocket (observer protocol — see game/server/spectate.js) ----------
+function connect() {
+  if (!token) { fatal('No admin session token found.<br>Log in at <a href="/admin/">/admin/</a> first, then reopen this page.'); setStatus(false, 'no token'); return; }
+  setStatus(false, 'connecting…');
+  try { ws = new WebSocket(`ws://${location.host}/ws/spec`); } catch { scheduleRetry(); return; }
+  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', ticket: token }));
+  ws.onmessage = (ev) => {
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if (m.t === 'init' && m.ok) { authed = true; setStatus(true, 'live'); if (wanted !== null) setTarget(wanted); }
+    else if (m.t === 'specok') { /* ack */ }
+    else if (m.t === 'sspec') {
+      lastEntsAt = performance.now();
+      ents = new Map();
+      for (const e of m.ents) ents.set(String(e.i), e);
+      if (m.target !== null && m.target !== undefined) setTarget(m.target);
+      else if (wanted !== null && !wantedApplied && ents.has(String(wanted))) { setTarget(wanted); wantedApplied = true; }
+    }
+  };
+  ws.onclose = (ev) => {
+    authed = false;
+    if (ev.code === 4001) fatal('Rejected by the server (code 4001) — the admin session token is missing or expired.<br>Log in again at <a href="/admin/">/admin/</a>.');
+    else scheduleRetry();
+  };
+  ws.onerror = () => { try { ws.close(); } catch { /* ignore */ } };
+}
+function scheduleRetry() {
+  const now = Date.now();
+  if (now < retryAt) return;
+  retryAt = now + 2500;
+  setStatus(false, 'reconnecting…');
+  setTimeout(connect, 2500);
+}
+
+// ---------- targets ----------
+function playerEnts() { const out = []; for (const e of ents.values()) if (e.ty === 0) out.push(e); out.sort((a, b) => String(a.n).localeCompare(String(b.n))); return out; }
+function setTarget(id) {
+  const key = String(id);
+  if (ents.has(key)) { target = key; cam.init = false; } // snap camera to new target
+  else if (ents.size) { target = null; }
+  rebuildDropdown(true);
+}
+function rebuildDropdown(force) {
+  const now = performance.now();
+  if (!force && now - lastRebuild < 1500) return;
+  lastRebuild = now;
+  playersList = playerEnts();
+  const sel = $('tgt');
+  const sig = playersList.map((e) => e.i + ':' + e.n).join('|') + '#' + target;
+  if (sel.dataset.sig === sig && !force) return;
+  sel.dataset.sig = sig;
+  sel.innerHTML = '';
+  const all = document.createElement('option'); all.value = ''; all.textContent = '— free view (no target) —'; sel.appendChild(all);
+  for (const e of playersList) {
+    const o = document.createElement('option');
+    o.value = String(e.i);
+    o.textContent = `${e.n}  ·  ${FAC_NAME[e.f] || 'faction ' + e.f}  ·  Lv${e.lv}  ·  L${e.ly ?? '?'}`;
+    sel.appendChild(o);
+  }
+  sel.value = target === null ? '' : String(target);
+}
+$('tgt').onchange = () => { const v = $('tgt').value; if (v === '') { target = null; } else setTarget(v); };
+function cycle(dir) {
+  if (!playersList.length) playersList = playerEnts();
+  if (!playersList.length) return;
+  let i = playersList.findIndex((e) => String(e.i) === String(target));
+  i = (i + dir + playersList.length) % playersList.length;
+  setTarget(playersList[i].i);
+}
+$('prev').onclick = () => cycle(-1);
+$('next').onclick = () => cycle(1);
+$('back').onclick = () => { location.href = '/admin/'; };
+$('zoomIn').onclick = () => { zoom = Math.min(3, zoom * 1.3); };
+$('zoomOut').onclick = () => { zoom = Math.max(0.04, zoom / 1.3); };
+addEventListener('wheel', (e) => { zoom = Math.max(0.04, Math.min(3, zoom * (e.deltaY < 0 ? 1.12 : 0.9))); }, { passive: true });
+
+// ---------- rendering ----------
+const sx = (x) => (x - cam.x) * zoom + innerWidth / 2;
+const sz = (z) => (z - cam.z) * zoom + innerHeight / 2;
+
+function drawGrid() {
+  // adaptive spacing so lines stay 60–160 px apart
+  let step = 250;
+  while (step * zoom < 60) step *= 2;
+  while (step * zoom > 160) step /= 2;
+  ctx2d.strokeStyle = '#ffffff0d'; ctx2d.lineWidth = 1;
+  const x0 = Math.floor((cam.x - innerWidth / 2 / zoom) / step) * step;
+  const x1 = cam.x + innerWidth / 2 / zoom;
+  const z0 = Math.floor((cam.z - innerHeight / 2 / zoom) / step) * step;
+  const z1 = cam.z + innerHeight / 2 / zoom;
+  ctx2d.beginPath();
+  for (let x = x0; x <= x1; x += step) { const px = sx(x); ctx2d.moveTo(px, 0); ctx2d.lineTo(px, innerHeight); }
+  for (let z = z0; z <= z1; z += step) { const py = sz(z); ctx2d.moveTo(0, py); ctx2d.lineTo(innerWidth, py); }
+  ctx2d.stroke();
+}
+
+function shipGlyph(x, z, h, size, fill, stroke) {
+  // triangle pointing along heading h: world dir = (sin h, cos h); screen x right, z down
+  const px = sx(x), py = sz(z);
+  const dx = Math.sin(h), dz = Math.cos(h);
+  const nx = -dz, nz = dx; // perpendicular
+  ctx2d.beginPath();
+  ctx2d.moveTo(px + dx * size, py + dz * size);
+  ctx2d.lineTo(px - dx * size * 0.6 + nx * size * 0.55, py - dz * size * 0.6 + nz * size * 0.55);
+  ctx2d.lineTo(px - dx * size * 0.6 - nx * size * 0.55, py - dz * size * 0.6 - nz * size * 0.55);
+  ctx2d.closePath();
+  ctx2d.fillStyle = fill; ctx2d.fill();
+  if (stroke) { ctx2d.strokeStyle = stroke; ctx2d.lineWidth = 1.5; ctx2d.stroke(); }
+}
+function monsterGlyph(x, z, size, fill) {
+  const px = sx(x), py = sz(z);
+  ctx2d.beginPath();
+  ctx2d.moveTo(px, py - size); ctx2d.lineTo(px + size, py); ctx2d.lineTo(px, py + size); ctx2d.lineTo(px - size, py);
+  ctx2d.closePath(); ctx2d.fillStyle = fill; ctx2d.fill();
+}
+
+function frame() {
+  requestAnimationFrame(frame);
+  // camera: smooth-follow the target
+  const t = target !== null ? ents.get(String(target)) : null;
+  if (t) {
+    if (!cam.init) { cam.x = t.x; cam.z = t.z; cam.init = true; }
+    const k = 0.12; // easing — smooth chase at 60fps
+    cam.x += (t.x - cam.x) * k; cam.z += (t.z - cam.z) * k;
+  } else if (!cam.init && ents.size) {
+    let cx = 0, cz = 0, n = 0;
+    for (const e of ents.values()) if (e.ty === 0) { cx += e.x; cz += e.z; n++; }
+    if (n) { cam.x += (cx / n - cam.x) * 0.08; cam.z += (cz / n - cam.z) * 0.08; cam.init = true; }
+  }
+  // paint
+  ctx2d.fillStyle = '#06121e'; ctx2d.fillRect(0, 0, innerWidth, innerHeight);
+  drawGrid();
+  const size = Math.max(7, Math.min(18, 11 * Math.sqrt(zoom / 0.35)));
+  for (const e of ents.values()) {
+    const px = sx(e.x), py = sz(e.z);
+    if (px < -60 || py < -60 || px > innerWidth + 60 || py > innerHeight + 60) continue;
+    const isTarget = String(e.i) === String(target);
+    if (e.ty === 0) {
+      shipGlyph(e.x, e.z, e.h, size * 1.25, FAC_CSS[e.f] || '#888', isTarget ? '#ffffff' : '#00000055');
+      // name + hp bar
+      ctx2d.font = '11px Segoe UI, sans-serif'; ctx2d.textAlign = 'center';
+      ctx2d.fillStyle = isTarget ? '#ffffff' : '#dfe8f2cc';
+      ctx2d.fillText(e.n + (e.lv ? ` (Lv${e.lv})` : ''), px, py - size * 1.25 - 8);
+      if (e.hm > 0 && e.hp < e.hm) {
+        const w = 30, f = Math.max(0, Math.min(1, e.hp / e.hm));
+        ctx2d.fillStyle = '#ffffff22'; ctx2d.fillRect(px - w / 2, py - size * 1.25 - 5, w, 3);
+        ctx2d.fillStyle = f > 0.5 ? '#4fc47f' : f > 0.25 ? '#e0b84f' : '#e05f5f';
+        ctx2d.fillRect(px - w / 2, py - size * 1.25 - 5, w * f, 3);
+      }
+    } else if (e.m) {
+      monsterGlyph(e.x, e.z, size * 0.8, e.boss ? '#c0574a' : MON_CSS);
+      if (e.el && e.en) { ctx2d.font = '10px Segoe UI, sans-serif'; ctx2d.textAlign = 'center'; ctx2d.fillStyle = ELITE_CSS; ctx2d.fillText('★ ' + e.en, px, py - size - 6); }
+    } else {
+      shipGlyph(e.x, e.z, e.h, size, PVE_CSS, e.el ? ELITE_CSS : '#00000055');
+      if (e.el && e.en) { ctx2d.font = '10px Segoe UI, sans-serif'; ctx2d.textAlign = 'center'; ctx2d.fillStyle = ELITE_CSS; ctx2d.fillText('★ ' + e.en, px, py - size - 6); }
+    }
+    if (isTarget) { // pulsing ring around the spectated target
+      const r = size * 2.2 + Math.sin(performance.now() / 300) * 2.5;
+      ctx2d.beginPath(); ctx2d.arc(px, py, r, 0, Math.PI * 2);
+      ctx2d.strokeStyle = '#c9a227'; ctx2d.lineWidth = 2; ctx2d.stroke();
+    }
+  }
+  // overlay panel
+  rebuildDropdown(false);
+  if (t) {
+    $('iName').textContent = t.n || 'unknown';
+    $('iFac').textContent = FAC_NAME[t.f] || 'faction ' + t.f;
+    const hp = t.hp ?? 0, hm = t.hm || 100;
+    $('iHp').textContent = `${Math.round(hp)} / ${Math.round(hm)}`;
+    $('hpfill').style.width = Math.max(0, Math.min(100, (hp / hm) * 100)) + '%';
+    const ln = LAYER_NAMES[t.ly];
+    $('iLayer').textContent = t.ly != null ? `Layer ${t.ly}${ln ? ' — ' + ln : ''}` : '–';
+    $('iLv').textContent = t.lv ?? '–';
+    $('iLoot').textContent = t.lo ?? '–';
+    $('iCoins').textContent = t.co ?? '–';
+    $('iSp').textContent = (t.sp ?? 0).toFixed(1) + ' m/s';
+  } else {
+    $('iName').textContent = '—'; $('iFac').textContent = 'no target — pick one above';
+    $('iHp').textContent = '–'; $('hpfill').style.width = '0%';
+    $('iLayer').textContent = '–'; $('iLv').textContent = '–'; $('iLoot').textContent = '–'; $('iCoins').textContent = '–'; $('iSp').textContent = '–';
+  }
+  $('iEnts').textContent = ents.size || '–';
+  if (authed && performance.now() - lastEntsAt > 4000) setStatus(false, 'stalled — no feed');
+}
+
+connect();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

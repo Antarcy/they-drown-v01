@@ -48,6 +48,17 @@
     <span id="invMsg"></span>
   </div>
   <div id="invList" class="sub"></div>
+
+  <h2>Spectate <span class="sub" style="font-weight:400">— live online characters (players &amp; bots), admin-only</span></h2>
+  <div class="row">
+    <button id="specRefresh">↻ Refresh targets</button>
+    <button class="gold" id="specOpen">⚓ Open spectator view</button>
+    <span id="specMsg"></span>
+  </div>
+  <table id="spectab">
+    <thead><tr><th>Name</th><th>Faction</th><th>Level</th><th>Layer</th><th>HP</th><th>Loot</th><th></th></tr></thead>
+    <tbody></tbody>
+  </table>
 </div>
 
 <script>
@@ -71,6 +82,7 @@ async function login() {
 function open() {
   $('panel').style.display = 'block';
   refresh();
+  refreshSpectate(); // M7SPEC: fill the online-targets table
 }
 async function refresh() {
   const j = await api('/api/players');
@@ -108,6 +120,31 @@ $('invSet').onclick = async () => {
   await api('/api/inventory', { name: $('invName').value, item: $('invItem').value, qty: +$('invQty').value });
   $('invMsg').innerHTML = '<span class="ok">saved</span>';
 };
+// ---------- M7SPEC spectator mode ----------
+let specTargets = [];
+async function refreshSpectate() {
+  const j = await api('/api/spectate/targets');
+  if (!j.ok) { $('specMsg').innerHTML = '<span class="err">unauthorized</span>'; return; }
+  specTargets = j.targets || [];
+  $('specMsg').innerHTML = `<span class="sub">${specTargets.length} online</span>`;
+  const tb = document.querySelector('#spectab tbody');
+  tb.innerHTML = '';
+  for (const t of specTargets) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${t.name}</td><td>${FN[t.faction] || '?'}</td><td>${t.lv}</td>
+      <td>${t.layerName ? t.layer + ' — ' + t.layerName : t.layer}</td>
+      <td>${t.hp}/${t.hpMax}</td><td>${t.loot}</td>
+      <td><button class="gold" data-spec="${t.id}">spectate</button></td>`;
+    tb.appendChild(tr);
+  }
+  tb.querySelectorAll('[data-spec]').forEach((b) => b.onclick = () => {
+    window.open('/admin/spectate.html?target=' + encodeURIComponent(b.dataset.spec), '_blank');
+  });
+}
+$('specRefresh').onclick = refreshSpectate;
+$('specOpen').onclick = () => window.open('/admin/spectate.html', '_blank');
+// keep the target list fresh while the panel is open (cheap — one small query)
+setInterval(() => { if ($('panel').style.display !== 'none') refreshSpectate(); }, 3000);
 if (token) open();
 </script>
 </body>
