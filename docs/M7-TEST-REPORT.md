@@ -263,3 +263,236 @@ fail fast instead of cascading.
 ---
 
 ## Bughunt journal (auto)
+### 2026-12-25T20:42:11.883Z [INFO] run-start — fleet (×1)
+- bughunt run: 30 bots × 300s vs http://localhost:8911 (spawn=true tdb=C:\Users\louis\Documents\Strata\They Drown - V.01\.dev\m7-fleet-db\game.db)
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:42:41.319Z [LOW] server-msg — Hunt5-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:43:01.794Z [LOW] server-msg — Hunt3-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:43:13.606Z [LOW] server-msg — Hunt16-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:43:19.417Z [LOW] server-msg — Hunt19-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:43:29.631Z [MED] bot-error — Hunt22-217j (×1)
+- bot failed: register/login failed: HTTP 429
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:43:29.804Z [MED] bot-error — Hunt23-217j (×1)
+- bot failed: register/login failed: HTTP 429
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:43:31.681Z [LOW] server-msg — Hunt13-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:43:33.484Z [LOW] server-msg — Hunt8-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:43:34.353Z [LOW] server-msg — Hunt1-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:43:37.376Z [LOW] server-msg — Hunt4-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:43:44.904Z [LOW] server-msg — Hunt17-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:43:52.762Z [LOW] server-msg — Hunt6-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:43:54.830Z [LOW] server-msg — Hunt14-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:43:59.149Z [LOW] server-msg — Hunt18-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:44:29.122Z [MED] bot-error — Hunt24-217j (×1)
+- bot failed: register/login failed: HTTP 429
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:44:29.323Z [MED] bot-error — Hunt25-217j (×1)
+- bot failed: register/login failed: HTTP 429
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:44:29.559Z [MED] bot-error — Hunt26-217j (×1)
+- bot failed: register/login failed: HTTP 429
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:44:29.737Z [MED] bot-error — Hunt27-217j (×1)
+- bot failed: register/login failed: HTTP 429
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:44:29.946Z [MED] bot-error — Hunt28-217j (×1)
+- bot failed: register/login failed: HTTP 429
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:44:30.136Z [MED] bot-error — Hunt29-217j (×1)
+- bot failed: register/login failed: HTTP 429
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:44:30.320Z [MED] bot-error — Hunt10-217j (×1)
+- bot failed: register/login failed: HTTP 429
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:44:30.531Z [MED] bot-error — Hunt11-217j (×1)
+- bot failed: register/login failed: HTTP 429
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:44:30.723Z [MED] bot-error — Hunt12-217j (×1)
+- bot failed: register/login failed: HTTP 429
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:44:30.936Z [MED] bot-error — Hunt15-217j (×1)
+- bot failed: register/login failed: HTTP 429
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:44:46.746Z [LOW] server-msg — Hunt0-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:45:10.152Z [LOW] server-msg — Hunt21-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:45:22.873Z [LOW] server-msg — Hunt9-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:45:53.701Z [LOW] server-msg — Hunt7-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:46:50.242Z [LOW] server-msg — Hunt20-217j (×1)
+- server sent: "That skill is not yours yet."
+- context: mode=rogue
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
+
+### 2026-12-25T20:48:14.479Z [INFO] run-end — fleet (×1)
+- bughunt run finished: join=18/30 anomalies={"desync":0,"hp":0,"stuck":0,"rate":0,"botErrors":12} noise=0 deaths=0
+- server log:
+    [db] accounts schema OK (M3a)
+    [db] progression schema OK (M6)
+    [they-drown] server on http://localhost:8911  (admin token: test-token-m7d — from ADMIN_TOKEN env)
