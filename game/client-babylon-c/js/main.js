@@ -321,22 +321,23 @@ addEventListener('pointerup', (e) => {
   orbit.active = false; orbit.pid = -1;
   try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
   if (!orbit.dragged) inspect(e); // quick right-click = inspect
-  orbit.yawT = 0; orbit.pitchT = 0; // glide back to the follow cam
+  // free view: the orbit angle stays exactly where the player left it — no glide home
 });
-// If the browser cancels the pointer (OS gesture, etc.) the drag is over — reset so the
-// camera can never stay latched in orbit mode.
+// If the browser cancels the pointer (OS gesture, etc.) the drag is over — just release
+// the latch; the camera keeps the angle the player set (free view).
 addEventListener('pointercancel', (e) => {
   if (!orbit.active || e.pointerId !== orbit.pid) return;
   orbit.active = false; orbit.pid = -1;
-  orbit.yawT = 0; orbit.pitchT = 0;
 });
 
 // ---------- RTS camera: wheel zoom + middle-drag free pan ----------
 // Wheel = zoom (scales the orbit radius). Middle-drag = pan the focus across the sea
-// (grab-the-ground style). Middle-click (no drag) or sailing far from the panned view
-// glides the focus back onto the ship.
+// (grab-the-ground style). FREE VIEW: once panned, the focus is world-anchored and stays
+// exactly where the player left it — the camera never snaps back on its own. A deliberate
+// middle-click (no drag) re-anchors the view onto the ship.
 let camZoom = 1;
-const pan = { active: false, pid: -1, startX: 0, startY: 0, lastX: 0, lastY: 0, dragged: false, x: 0, z: 0, home: false };
+const camFree = { on: false, x: 0, z: 0 }; // world-anchored focus, set on first pan drag
+const pan = { active: false, pid: -1, startX: 0, startY: 0, lastX: 0, lastY: 0, dragged: false };
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   camZoom = Math.max(0.45, Math.min(2.2, camZoom * (e.deltaY > 0 ? 1.1 : 0.9)));
@@ -355,7 +356,8 @@ addEventListener('pointermove', (e) => {
   pan.lastX = e.clientX; pan.lastY = e.clientY;
   if (Math.abs(e.clientX - pan.startX) + Math.abs(e.clientY - pan.startY) > 6) pan.dragged = true;
   if (!pan.dragged) return;
-  pan.home = false;
+  // first pan movement: seed the world anchor from the current view focus (no jump)
+  if (!camFree.on) { camFree.on = true; camFree.x = loop.focus.x; camFree.z = loop.focus.z; }
   // screen delta → world delta on the camera's ground basis, scaled so the pan
   // tracks the cursor 1:1 with the ground at the current zoom
   const fwd = camera.getDirection(BABYLON.Axis.Z); fwd.y = 0;
@@ -363,14 +365,14 @@ addEventListener('pointermove', (e) => {
   const right = camera.getDirection(BABYLON.Axis.X); right.y = 0;
   if (right.lengthSquared() > 1e-6) right.normalize();
   const k = 2 * ORBIT_R0 * camZoom * Math.tan(camera.fov / 2) / Math.max(1, engine.getRenderHeight());
-  pan.x += (-right.x * dx + fwd.x * dy) * k;
-  pan.z += (-right.z * dx + fwd.z * dy) * k;
+  camFree.x += (-right.x * dx + fwd.x * dy) * k;
+  camFree.z += (-right.z * dx + fwd.z * dy) * k;
 });
 addEventListener('pointerup', (e) => {
   if (!pan.active || e.button !== 1 || e.pointerId !== pan.pid) return;
   pan.active = false; pan.pid = -1;
   try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
-  if (!pan.dragged) pan.home = true; // middle-click (no drag) = re-centre on the ship
+  if (!pan.dragged) camFree.on = false; // deliberate middle-click = re-anchor on the ship
 });
 addEventListener('pointercancel', (e) => {
   if (!pan.active || e.pointerId !== pan.pid) return;
@@ -870,19 +872,20 @@ function loop() {
   const oX = R * Math.cos(oE) * Math.sin(oA);
   const oZ = R * Math.cos(oE) * Math.cos(oA);
   const oY = R * Math.sin(oE);
-  // RTS free pan: glide the focus home on middle-click, or when the ship sails away
-  // from the panned view (>140 m) so the camera never strands the player.
-  if (pan.home || Math.hypot(pan.x, pan.z) > 140) {
-    const hk = Math.min(1, dt * 3);
-    pan.x -= pan.x * hk; pan.z -= pan.z * hk;
-    if (Math.abs(pan.x) < 0.05 && Math.abs(pan.z) < 0.05) { pan.x = 0; pan.z = 0; pan.home = false; }
-  }
+  // FREE VIEW: anchored to the ship until the player pans; once panned the focus is
+  // world-anchored and stays exactly where they left it (no auto snap-back).
+  // loop.focus mirrors the current view focus so a pan drag can seed from it.
+  let fX, fZ, lX = 0, lZ = 0;
+  if (camFree.on) { fX = camFree.x; fZ = camFree.z; }
+  else { fX = px; fZ = pz; lX = loop.lead.x; lZ = loop.lead.z; }
+  loop.focus = loop.focus || { x: 0, z: 0 };
+  loop.focus.x = fX + lX * 0.5; loop.focus.z = fZ + lZ * 0.5;
   camera.position.set(
-    px + pan.x + oX + loop.lead.x + (Math.random() - 0.5) * sh,
+    fX + lX + oX + (Math.random() - 0.5) * sh,
     oY,
-    pz + pan.z + oZ + loop.lead.z + (Math.random() - 0.5) * sh
+    fZ + lZ + oZ + (Math.random() - 0.5) * sh
   );
-  camera.setTarget(new BABYLON.Vector3(px + pan.x + loop.lead.x * 0.5, 0, pz + pan.z + loop.lead.z * 0.5));
+  camera.setTarget(new BABYLON.Vector3(loop.focus.x, 0, loop.focus.z));
 
   // HUD — depth-layer badge + zone line (triangular bands, same layer each side)
   if (myShip) {
