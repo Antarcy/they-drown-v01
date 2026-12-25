@@ -9,23 +9,10 @@
 // pier with cannons, and CC0 GLB props (hideout, lighthouse, palms, boulders,
 // flag, chest) cloned from the shared asset templates. Other islands keep the
 // old cone placeholder until their own M1 pass.
-//
-// M5 world pass: (a) home-port lathe polish — spline-densified profile,
-// tessellation 168, smooth recomputed normals, per-vertex colors; (b) baked
-// island GLBs (assets/models/islands/island-<idx>.glb, LOD0/1/2 nodes) load
-// fire-and-forget per island and replace the cone placeholder on success —
-// missing GLBs keep the cone. Island 0 is never replaced.
 import { MAP, ISLANDS, VERTS, rocks } from '/shared/world.js';
-import { spawnAsset, assetBounds, loadIslandGLB } from './models.js';
+import { spawnAsset, loadAsset, assetBounds } from './models.js';
 
-export function buildWorld(scene, opts = {}) {
-  // M7B (directive §7): floating render origin. Island roots are parented to
-  // originRoot (absolute float64 .position, float32-exact world matrices); rock/
-  // foam thin-instance matrices are built in render space (absolute − origin)
-  // because instance matrices live in float32 GPU buffers. origin is main.js's
-  // live {x,z} object (mutated in place on rebase); rebase() rebuilds the buffers.
-  const originRoot = opts.originRoot || null;
-  const origin = opts.origin || { x: 0, z: 0 };
+export function buildWorld(scene) {
   // --- starter islands: rock cone + green top + sand ring (flat-shaded) ---
   const rockMat = new BABYLON.StandardMaterial('islRock', scene);
   rockMat.diffuseColor = BABYLON.Color3.FromHexString('#8a8f94');
@@ -37,90 +24,45 @@ export function buildWorld(scene, opts = {}) {
   sandMat.diffuseColor = BABYLON.Color3.FromHexString('#c2b280');
   sandMat.specularColor = BABYLON.Color3.Black();
 
-  // M5: baked-island registry — filled as island-<idx>.glb files load in.
-  // LOD switching rides the existing streamRocks 500 ms cadence (no second
-  // per-frame loop): LOD0 < 500 m, LOD1 < 1500 m, LOD2 beyond.
-  const bakedIslands = []; // { lods: Mesh[], x, z }
-  function updateIslandLODs(camPos) {
-    // M7B: camPos arrives render-space (camera.position is rebased) — compare
-    // against the ABSOLUTE island registry coords by adding the origin back.
-    const ax = camPos.x + origin.x, az = camPos.z + origin.z;
-    for (const b of bakedIslands) {
-      const d = Math.hypot(ax - b.x, az - b.z);
-      const want = d < 500 ? 0 : d < 1500 ? 1 : 2;
-      for (let i = 0; i < b.lods.length; i++) {
-        const m = b.lods[i];
-        if (m && m.isEnabled() !== (i === want)) m.setEnabled(i === want);
-      }
-    }
-  }
-
-  // Fire-and-forget baked island load: the cone placeholder stays visible
-  // until the GLB actually arrives, then the cone is hidden. Missing file,
-  // failed fetch, or a malformed GLB all fall back silently (cone stays).
-  const tryBakedIsland = async (idx, isl, coneGroup) => {
-    const res = await loadIslandGLB(scene, idx);
-    if (!res) return; // no baked asset — keep the cone placeholder
-    try {
-      const root = new BABYLON.TransformNode(`islBaked_${idx}`, scene);
-      if (originRoot) root.parent = originRoot; // M7B: absolute .position under the render origin
-      const lods = [];
-      for (const n of ['LOD0', 'LOD1', 'LOD2']) {
-        const m = res.meshes.find((mm) => mm.name === n)
-          || res.meshes.find((mm) => new RegExp(`^${n}([_\\d]|$)`).test(mm.name));
-        if (m) { m.parent = root; lods.push(m); }
-      }
-      if (!lods.length) { root.dispose(); return; }
-      // radius check: baker targets isl.r, but verify LOD0's max radial extent
-      // and rescale when off by more than 5% (measure at the origin first)
-      const lod0 = lods[0];
-      lod0.computeWorldMatrix(true);
-      const vp = lod0.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-      let maxR = 0;
-      if (vp) {
-        for (let i = 0; i < vp.length; i += 3) {
-          const rr = Math.hypot(vp[i], vp[i + 2]);
-          if (rr > maxR) maxR = rr;
-        }
-      }
-      if (maxR > 0.001 && Math.abs(maxR - isl.r) / isl.r > 0.05) {
-        root.scaling.setAll(isl.r / maxR);
-      }
-      root.position.set(isl.x, 0, isl.z); // waterline y=0 per the baker contract
-      for (let i = 1; i < lods.length; i++) lods[i].setEnabled(false); // LOD0 until first update
-      bakedIslands.push({ lods, x: isl.x, z: isl.z });
-      coneGroup.setEnabled(false); // baked island replaces the placeholder
-      // M5 shoreline foam: the FFT depth renderer only sees meshes in its
-      // renderList, which main.js seeds at startup (before these GLBs arrive).
-      // Rename the LOD meshes so they match the /^(isl…)/ filter (catches any
-      // island that finished loading before that seed), then announce them so
-      // main.js can push the late ones in. LOD switching holds object refs, so
-      // renaming here is safe.
-      for (const m of lods) m.name = `islBaked_${idx}_${m.name}`;
-      window.dispatchEvent(new CustomEvent('td-island-loaded', { detail: { meshes: lods } }));
-      console.log(`[world] baked island ${idx} (${isl.name}) loaded — ${lods.length} LODs`);
-    } catch (e) {
-      console.warn(`[world] island-${idx}.glb malformed — keeping cone placeholder`, e);
-    }
-  };
-
-  // M5: islands-baked.json is metadata only (positions/radii must match the
-  // ISLANDS registry anyway) — fetch it for names/biome logging; a failed
-  // fetch changes nothing (the cone/baked path above never needs it).
-  fetch('/shared/islands-baked.json')
-    .then((r) => (r.ok ? r.json() : null))
-    .then((j) => {
-      if (j && Array.isArray(j.islands)) {
-        console.log(`[world] islands-baked.json v${j.version} — ${j.islands.length} islands`);
-      }
-    })
-    .catch(() => { /* not baked yet — fallback path is the default */ });
-
   ISLANDS.forEach((isl, idx) => {
-    if (idx === 0) { buildHomePort(scene, isl, originRoot); return; } // M1: proper home port — never replaced
-    const g = buildConeIsland(scene, isl, rockMat, grassMat, sandMat);
-    if (originRoot) g.parent = originRoot; // M7B
-    tryBakedIsland(idx, isl, g); // fire-and-forget; cone shows until/unless the GLB loads
+    if (idx === 0) { buildHomePort(scene, isl); return; } // M1: proper home port
+    const g = new BABYLON.TransformNode('isl', scene);
+    // rock cone: Three CylinderGeometry(r*0.55, r, 26, 9, 3) -> Babylon diameters
+    const rock = BABYLON.MeshBuilder.CreateCylinder('islRockM', {
+      diameterTop: isl.r * 0.55 * 2, diameterBottom: isl.r * 2, height: 26,
+      tessellation: 9, subdivisions: 3,
+    }, scene);
+    rock.position.y = 8;
+    // jitter for rocky look (same recipe as the Three client)
+    const pos = rock.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+    if (pos) {
+      for (let i = 0; i < pos.length; i += 3) {
+        pos[i] += (Math.random() - 0.5) * 6;
+        pos[i + 1] += (Math.random() - 0.5) * 3;
+        pos[i + 2] += (Math.random() - 0.5) * 6;
+      }
+      rock.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos);
+    }
+    rock.convertToFlatShadedMesh(); // vC stylized flat shading
+    rock.material = rockMat;
+    rock.parent = g;
+
+    const top = BABYLON.MeshBuilder.CreateCylinder('islTop', {
+      diameterTop: isl.r * 0.42 * 2, diameterBottom: isl.r * 0.62 * 2, height: 8, tessellation: 9,
+    }, scene);
+    top.position.y = 24;
+    top.convertToFlatShadedMesh();
+    top.material = grassMat;
+    top.parent = g;
+
+    const sand = BABYLON.MeshBuilder.CreateCylinder('islSandM', {
+      diameterTop: isl.r * 1.05 * 2, diameterBottom: isl.r * 1.12 * 2, height: 1.6, tessellation: 12,
+    }, scene);
+    sand.position.y = 0.4;
+    sand.material = sandMat;
+    sand.parent = g;
+
+    g.position.set(isl.x, 0, isl.z);
   });
 
   // --- rocks: ONE mesh, thin instances, chunk-streamed (only near-player rocks drawn) ---
@@ -154,22 +96,16 @@ export function buildWorld(scene, opts = {}) {
 
   const mRock = BABYLON.Matrix.Identity();
   const mFoam = BABYLON.Matrix.Identity();
-  let lastRockP = { px: 0, pz: 0 }; // M7B: remember the stream centre for rebase()
   function streamRocks(px, pz) {
-    // M7B: px/pz are ABSOLUTE (main.js passes the ship's absolute position);
-    // instance matrices are built in RENDER space because thin-instance buffers
-    // are float32 GPU data — absolute coords at 780 km would quantise to ~6 cm.
-    lastRockP.px = px; lastRockP.pz = pz;
-    const ox = origin.x, oz = origin.z;
     const lim = 700; // render radius ~3 chunks
     let n = 0;
     for (const r of R) {
       if (Math.abs(r.x - px) > lim || Math.abs(r.z - pz) > lim) continue;
       BABYLON.Matrix.ScalingToRef(r.r, r.r, r.r, mRock);
-      mRock.setTranslationFromFloats(r.x - ox, 0, r.z - oz);
+      mRock.setTranslationFromFloats(r.x, 0, r.z);
       rockBuf.set(mRock.asArray(), n * 16);
       BABYLON.Matrix.ScalingToRef(r.r * 0.9, 1, r.r * 0.9, mFoam);
-      mFoam.setTranslationFromFloats(r.x - ox, 0.3, r.z - oz);
+      mFoam.setTranslationFromFloats(r.x, 0.3, r.z);
       foamBuf.set(mFoam.asArray(), n * 16);
       n++;
     }
@@ -179,16 +115,7 @@ export function buildWorld(scene, opts = {}) {
       rockBase.thinInstanceBufferUpdated('matrix');
       foamBase.thinInstanceBufferUpdated('matrix');
     }
-    // M5: baked-island LOD switching rides this same 500 ms cadence
-    if (bakedIslands.length) {
-      const cam = scene.activeCamera;
-      if (cam) updateIslandLODs(cam.position);
-    }
   }
-  // M7B: main.js calls this right after a render-origin rebase — the rock/foam
-  // thin-instance buffers hold render-space matrices, so they must be rebuilt
-  // against the new origin immediately (next 500 ms cadence would pop them).
-  function rebase() { streamRocks(lastRockP.px, lastRockP.pz); }
 
   // --- rounded-triangle border (like the drawing): arcs at corners + straight edges ---
   const pts = [];
@@ -216,13 +143,6 @@ export function buildWorld(scene, opts = {}) {
   border.color = BABYLON.Color3.FromHexString('#8a1a1a');
   border.alpha = 0.9;
   border.isPickable = false;
-  // M1 fix: the dark-red world-edge wireframe read as a debug artifact — its far
-  // edges streaked across the sea/horizon from the home port (LinesMesh ignores
-  // fog, same problem as the removed L0/L1 lines). The boundary is already shown
-  // on the M chart (map.js) and enforced by the server (zoneAt layer 0), so the
-  // 3D line is redundant. Kept in the scene graph but disabled; re-enable only
-  // behind a debug flag if a world-edge indicator is ever wanted.
-  border.setEnabled(false);
 
   // M1 visual pass: the whisper-faint white L0/L1 boundary line was removed —
   // LinesMesh ignores scene fog, so at distance it read as a debug artifact
@@ -230,35 +150,19 @@ export function buildWorld(scene, opts = {}) {
   // Zone messaging stays on the HUD badge, zone toasts and the chart map.
 
   // ?cam=1 — M1 screenshot vantage over the home port (verification aid).
-  // M5 extension: ?cam=port&idx=N frames trade-port island N instead (default
-  // idx 4) so baked-island GLBs can be screenshotted. Registered on
-  // onBeforeRender so it wins over main.js's follow-cam write (the loop sets
-  // the camera, then scene.render() fires this observable).
-  const camQ = new URLSearchParams(location.search);
-  if (camQ.has('cam')) {
-    const portMode = camQ.get('cam') === 'port';
-    const portIdx = Math.min(ISLANDS.length - 1,
-      Math.max(1, parseInt(camQ.get('idx') || '4', 10) || 4));
+  // Registered on onBeforeRender so it wins over main.js's follow-cam write
+  // (the loop sets the camera, then scene.render() fires this observable).
+  if (new URLSearchParams(location.search).has('cam')) {
     scene.onBeforeRenderObservable.add(() => {
       const cam = scene.activeCamera;
       if (!cam) return;
-      // M7B: the camera lives in render space — subtract the origin from the
-      // absolute island coords so the vantage still frames the island.
-      const ox = origin.x, oz = origin.z;
-      if (portMode) {
-        const h = ISLANDS[portIdx];
-        const d = Math.max(220, h.r * 2.6); // frame the whole island
-        cam.position.set(h.x - d - ox, d * 0.5, h.z - d - oz);
-        cam.setTarget(new BABYLON.Vector3(h.x - ox, 8, h.z - oz));
-      } else {
-        const h = ISLANDS[0];
-        cam.position.set(h.x - 165 - ox, 58, h.z - 185 - oz);
-        cam.setTarget(new BABYLON.Vector3(h.x + 10 - ox, 6, h.z + 10 - oz));
-      }
+      const h = ISLANDS[0];
+      cam.position.set(h.x - 165, 58, h.z - 185);
+      cam.setTarget(new BABYLON.Vector3(h.x + 10, 6, h.z + 10));
     });
   }
 
-  return { streamRocks, rebase };
+  return { streamRocks };
 }
 
 const sub = (a, b) => ({ x: a.x - b.x, z: a.z - b.z });
@@ -276,8 +180,7 @@ const norm = (a) => { const l = Math.hypot(a.x, a.z) || 1; return { x: a.x / l, 
 // distance-based, so nothing else needs to know about the new shape).
 //
 // Terrain: one CreateLathe ring (vertex-colored sand/grass/rock by height,
-// jittered + SMOOTH-shaded — M5 polish: spline-densified profile, tess 168,
-// recomputed normals). Props: CC0 GLBs cloned from models.js templates
+// jittered + flat-shaded). Props: CC0 GLBs cloned from models.js templates
 // (shared geometry/materials — cheap). Pier: a few boxes/cylinders.
 // ============================================================================
 
@@ -288,28 +191,6 @@ const RING_PROFILE = [
   [26, -7], [44, -3], [53, 0.8], [64, 3.6], [74, 8], [88, 11.5],
   [102, 12.5], [116, 11], [130, 7.5], [141, 3], [150, -2.5], [158, -7],
 ];
-
-// M5 lathe polish: densify the 12-point ring profile with a Catmull-Rom spline
-// so the lathe shape has ~56 smooth points instead of 12 straight chords —
-// removes the vertical faceting between control points while keeping the exact
-// silhouette (the spline interpolates every control point). Endpoints clamp to
-// the first/last control point so the curve starts/ends exactly on the profile.
-function catmullRomSubdivide(pts, perSeg = 5) {
-  const P = (i) => pts[Math.max(0, Math.min(pts.length - 1, i))];
-  const out = [];
-  for (let i = 0; i < pts.length - 1; i++) {
-    const [r0, y0] = P(i - 1), [r1, y1] = P(i), [r2, y2] = P(i + 1), [r3, y3] = P(i + 2);
-    for (let k = 0; k < perSeg; k++) {
-      const t = k / perSeg, t2 = t * t, t3 = t2 * t;
-      out.push([
-        0.5 * (2 * r1 + (-r0 + r2) * t + (2 * r0 - 5 * r1 + 4 * r2 - r3) * t2 + (-r0 + 3 * r1 - 3 * r2 + r3) * t3),
-        0.5 * (2 * y1 + (-y0 + y2) * t + (2 * y0 - 5 * y1 + 4 * y2 - y3) * t2 + (-y0 + 3 * y1 - 3 * y2 + y3) * t3),
-      ]);
-    }
-  }
-  out.push([pts[pts.length - 1][0], pts[pts.length - 1][1]]);
-  return out; // 11 segments × 5 + endpoint = 56 points
-}
 
 function profileY(r) {
   if (r <= RING_PROFILE[0][0]) return RING_PROFILE[0][1];
@@ -328,66 +209,15 @@ function makeRnd(seed) {
   return () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
 }
 
-// Cone placeholder island (rock cone + green top + sand ring, flat-shaded) —
-// unchanged M1 look, extracted from buildWorld so the M5 baked-island loader
-// can hide it (setEnabled(false)) once island-<idx>.glb arrives.
-function buildConeIsland(scene, isl, rockMat, grassMat, sandMat) {
-  const g = new BABYLON.TransformNode('isl', scene);
-  // rock cone: Three CylinderGeometry(r*0.55, r, 26, 9, 3) -> Babylon diameters
-  const rock = BABYLON.MeshBuilder.CreateCylinder('islRockM', {
-    diameterTop: isl.r * 0.55 * 2, diameterBottom: isl.r * 2, height: 26,
-    tessellation: 9, subdivisions: 3,
-  }, scene);
-  rock.position.y = 8;
-  // jitter for rocky look (same recipe as the Three client)
-  const pos = rock.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-  if (pos) {
-    for (let i = 0; i < pos.length; i += 3) {
-      pos[i] += (Math.random() - 0.5) * 6;
-      pos[i + 1] += (Math.random() - 0.5) * 3;
-      pos[i + 2] += (Math.random() - 0.5) * 6;
-    }
-    rock.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos);
-  }
-  rock.convertToFlatShadedMesh(); // vC stylized flat shading
-  rock.material = rockMat;
-  rock.parent = g;
-
-  const top = BABYLON.MeshBuilder.CreateCylinder('islTop', {
-    diameterTop: isl.r * 0.42 * 2, diameterBottom: isl.r * 0.62 * 2, height: 8, tessellation: 9,
-  }, scene);
-  top.position.y = 24;
-  top.convertToFlatShadedMesh();
-  top.material = grassMat;
-  top.parent = g;
-
-  const sand = BABYLON.MeshBuilder.CreateCylinder('islSandM', {
-    diameterTop: isl.r * 1.05 * 2, diameterBottom: isl.r * 1.12 * 2, height: 1.6, tessellation: 12,
-  }, scene);
-  sand.position.y = 0.4;
-  sand.material = sandMat;
-  sand.parent = g;
-
-  g.position.set(isl.x, 0, isl.z);
-  return g;
-}
-
-function buildHomePort(scene, isl, originRoot) {
+function buildHomePort(scene, isl) {
   const g = new BABYLON.TransformNode('homePort', scene);
   g.position.set(isl.x, 0, isl.z);
-  if (originRoot) g.parent = originRoot; // M7B: absolute .position under the render origin
   const rnd = makeRnd(987654321);
 
-  // --- terrain ring: lathe + jitter + SMOOTH normals + height-banded vertex colors ---
-  // M5 lathe polish: the 12-point profile is spline-densified to 56 points and
-  // the tessellation raised 84 → 168, so the ring no longer reads faceted from
-  // the ?cam=1 vantage. Normals are recomputed over the shared (jittered)
-  // vertices instead of convertToFlatShadedMesh() — the jitter still gives the
-  // rocky silhouette, but the shading is smooth.
-  const shapePts = catmullRomSubdivide(RING_PROFILE, 5);
-  const shape = shapePts.map(([r, y]) => new BABYLON.Vector3(r, y, 0));
+  // --- terrain ring: lathe + jitter + flat shade + height-banded vertex colors ---
+  const shape = RING_PROFILE.map(([r, y]) => new BABYLON.Vector3(r, y, 0));
   const ring = BABYLON.MeshBuilder.CreateLathe('homeRing', {
-    shape, tessellation: 168, sideOrientation: BABYLON.Mesh.DOUBLESIDE,
+    shape, tessellation: 84, sideOrientation: BABYLON.Mesh.DOUBLESIDE,
   }, scene);
   // jitter: radial + vertical noise, damped near the waterline so the foam
   // edge still reads as a clean shoreline
@@ -402,14 +232,10 @@ function buildHomePort(scene, isl, originRoot) {
     pos[i + 2] = z + (z / rr) * jr;
   }
   ring.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos);
-  // smooth normals over the final (jittered) positions — replaces flat shading
-  const nrm = ring.getVerticesData(BABYLON.VertexBuffer.NormalKind);
-  BABYLON.VertexData.ComputeNormals(pos, ring.getIndices(), nrm);
-  ring.updateVerticesData(BABYLON.VertexBuffer.NormalKind, nrm);
+  ring.convertToFlatShadedMesh();
 
-  // vertex colors (per-vertex now that vertices are shared): sand below the
-  // surf line, grass on the crest, rock on the steep inner lagoon wall + random
-  // cliff patches. Subtle per-vertex tint variation instead of per-face.
+  // vertex colors: sand below the surf line, grass on the crest, rock on the
+  // steep inner lagoon wall + random cliff patches
   const p2 = ring.getVerticesData(BABYLON.VertexBuffer.PositionKind);
   const cols = new Float32Array((p2.length / 3) * 4);
   const C_SAND = [0.87, 0.80, 0.56], C_GRASS = [0.26, 0.50, 0.22],
@@ -428,7 +254,7 @@ function buildHomePort(scene, isl, originRoot) {
     } else if (rr < 70 && n < 0.5) col = C_ROCK;        // inner lagoon cliff wall
     else if (rr > 122 && n < 0.35) col = C_ROCK;        // rocky outer shoulder
     else col = n < 0.5 ? C_GRASS : C_GRASS2;
-    const v = 0.92 + rnd() * 0.16; // subtle per-vertex tint variation
+    const v = 0.82 + rnd() * 0.36; // per-face tint variation
     cols[c] = col[0] * v; cols[c + 1] = col[1] * v; cols[c + 2] = col[2] * v; cols[c + 3] = 1;
   }
   ring.setVerticesData(BABYLON.VertexBuffer.ColorKind, cols);
@@ -453,6 +279,38 @@ function buildHomePort(scene, isl, originRoot) {
     foam.isPickable = false;
     foam.parent = g;
   }
+
+  // --- lagoon water: calm teal disc covering the ring's inner hole ---
+  // The FFT ocean grid (camera-following, depth-driven foam shader) shows a
+  // white checker artifact inside the ring; this still-water disc hides it and
+  // reads as a shallow harbor lagoon. Radial vertex colors: deep teal center →
+  // bright aqua rim, alpha fading over the last 20% so beach + foam blend in.
+  const lago = BABYLON.MeshBuilder.CreateDisc('homeLagoon', {
+    radius: 56, tessellation: 72,
+  }, scene);
+  lago.rotation.x = Math.PI / 2; // lay flat (normals may face either way)
+  lago.position.y = 0.55;
+  const lp = lago.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+  const lc = new Float32Array((lp.length / 3) * 4);
+  for (let i = 0, c = 0; i < lp.length; i += 3, c += 4) {
+    const t = Math.min(1, Math.hypot(lp[i], lp[i + 1]) / 56); // disc lies in XY
+    lc[c] = 0.07 + 0.30 * t * t;        // R: deep teal → pale aqua
+    lc[c + 1] = 0.38 + 0.34 * t;        // G
+    lc[c + 2] = 0.44 + 0.26 * t;        // B
+    lc[c + 3] = t < 0.8 ? 1 : 1 - ((t - 0.8) / 0.2) * 0.55; // rim fade
+  }
+  lago.setVerticesData(BABYLON.VertexBuffer.ColorKind, lc);
+  lago.hasVertexAlpha = true;
+  const lagoMat = new BABYLON.StandardMaterial('homeLagoonMat', scene);
+  lagoMat.diffuseColor = BABYLON.Color3.White(); // vertex colors multiply this
+  lagoMat.specularColor = new BABYLON.Color3(0.10, 0.12, 0.12);
+  lagoMat.specularPower = 96;
+  lagoMat.emissiveColor = new BABYLON.Color3(0.02, 0.06, 0.07); // keep it luminous
+  lagoMat.backFaceCulling = false;
+  lagoMat.twoSidedLighting = true;
+  lago.material = lagoMat;
+  lago.isPickable = false;
+  lago.parent = g;
 
   // --- wooden pier: deck + posts + end platform, reaching from the inner
   //     beach toward the lagoon center (stops short of the docked ship) ---
@@ -513,8 +371,14 @@ function buildHomePort(scene, isl, originRoot) {
       for (const m of root.getChildMeshes()) {
         m.doNotSyncBoundingInfo = false;
         m.computeWorldMatrix(true);
+        m.setEnabled(true);
         if (!m.material) m.material = /sail|canvas|flag|cloth/i.test(m.name) ? fbCanvas : fbWood;
       }
+      // Park the cached template: loadAsset leaves it enabled at the map
+      // origin, so it would ghost-render there (the black dckSail/dckPost
+      // spike on the horizon). Clones are independent node trees, so this is
+      // safe for later spawns of the same asset.
+      (await loadAsset(scene, name)).setEnabled(false);
       const b = assetBounds(root);
       const s = targetH / Math.max(0.001, b.max.y - b.min.y);
       root.scaling.setAll(s);

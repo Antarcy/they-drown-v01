@@ -115,32 +115,3 @@ export function preloadAssets(scene, names) {
 export function assetBounds(root) {
   return boundsOf(root);
 }
-
-// M5: baked-island loader support (additive — does not touch the template
-// cache above). Baked island GLBs live outside the quality-pack tree, at
-// /client/assets/models/islands/island-<idx>.glb, and are loaded once each
-// (not cloned), so they get their own small helper instead of loadAsset().
-const islandCache = new Map(); // idx -> Promise<ImportMeshesOption> | null
-
-/** Probe whether a baked island GLB exists (HEAD; cheap — no body download). */
-export async function islandGLBExists(idx) {
-  try {
-    const r = await fetch(`/client/assets/models/islands/island-${idx}.glb`, { method: 'HEAD' });
-    return r.ok;
-  } catch { return false; }
-}
-
-/** Load (and memoize) a baked island GLB. Resolves null when the file is
- *  missing/unreadable so callers can keep their fallback placeholder. */
-export function loadIslandGLB(scene, idx) {
-  if (islandCache.has(idx)) return islandCache.get(idx);
-  const p = (async () => {
-    if (!(await islandGLBExists(idx))) return null;
-    try {
-      return await BABYLON.SceneLoader.ImportMeshAsync(
-        '', '/client/assets/models/islands/', `island-${idx}.glb`, scene);
-    } catch { return null; }
-  })();
-  islandCache.set(idx, p);
-  return p;
-}

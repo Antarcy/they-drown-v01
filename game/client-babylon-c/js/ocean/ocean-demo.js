@@ -1474,14 +1474,6 @@ class Buoyancy {
       meshBuoyancy.curStep = 0;
     }
   }
-  // M7B analysis note (NO CODE CHANGE — D-M7-2 keeps the FFT look untouched):
-  // at 100× map scale (coords up to ~780 km) this sampler stays exact: JS
-  // numbers are float64, so `position.x / lengthScale * size` and the floor
-  // below are exact to ~2^53 m, and the `& mask` texel wrap is a true modulo
-  // for negative two's-complement ints. The GPU shader side samples the same
-  // periodic fields at worldPos.xz / LengthScale_i, and main.js snaps the
-  // floating render origin to the LCM of the cascade lengthScales (4250 m),
-  // so rebases shift sampling by integer tile periods — phase-continuous.
   _getWaterDisplacement(position, result) {
     if (!this._displacementMap) {
       result.set(position.x, position.y, position.z);

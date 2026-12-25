@@ -12,12 +12,25 @@ import { FACTIONS } from '/shared/world.js';
 // Dev-only: ?devmove fakes speed 6 m/s for wake + spray so the trail is
 // visible in headless screenshots (devui keeps the ship stationary).
 const DEV_MOVE = typeof location !== 'undefined' && location.search.includes('devmove');
+// capture console.error (Babylon shader-compile failures land here, not in
+// window.onerror) for the ?dbg overlay
+const __cerr = [];
+if (typeof console !== 'undefined' && console.error) {
+  const oe = console.error.bind(console);
+  console.error = (...a) => { __cerr.push(a.map((v) => String(v && v.message ? v.message : v)).join(' ').slice(0, 140)); oe(...a); };
+}
 
-// Dev-only diagnostics (?dbg): frame counter + last uncaught error.
+// Dev-only diagnostics (?dbg): frame counter + last uncaught error/rejection.
 let __frames = 0;
 let __err = 'none';
+let __builds = 0, __sprays = 0, __wakes = 0, __bP = 0, __bR = 0, __wkN = 0;
+let __suN = 0, __suC = 0, __suW = 0;
 if (typeof window !== 'undefined') {
-  window.addEventListener('error', (e) => { __err = `${e.message} @${e.lineno || 0}`; });
+  window.addEventListener('error', (e) => { __err = `ERR ${e.message} @${e.lineno || 0}`; });
+  window.addEventListener('unhandledrejection', (e) => {
+    const r = e.reason;
+    __err = `REJ ${r && r.message ? r.message : r} @${(r && r.stack ? String(r.stack).split('\n')[1] : '').trim()}`;
+  });
 }
 
 let sloopTpl = null; // { root, meshes } template — cloned per ship
@@ -112,8 +125,9 @@ function sailMat(scene, tex, tint) {
   m.diffuseTexture = tex;
   m.diffuseColor = tint;
   m.specularColor = new BABYLON.Color3(0.04, 0.04, 0.04);
-  m.emissiveColor = tint.scale(0.24); // keeps the shaded (camera-side) face off-white, not gray
+  m.emissiveColor = tint.scale(0.42); // keeps the shaded (camera-side) face off-white, not gray
   m.backFaceCulling = false;
+  m.twoSidedLighting = true; // camera often sees the sail's back face — light it too
   return m;
 }
 
@@ -124,7 +138,10 @@ function sailMat(scene, tex, tint) {
 // radial-gradient DynamicTexture, no external download.
 // ============================================================
 const sprays = new WeakMap(); // ship root -> { bow, foam, obs }
+const __roots = []; // dev: all ship roots, for ?highcam
+const __highcam = new WeakSet(); // scenes already carrying the highcam observer
 function attachSpray(scene, root) {
+  __sprays++;
   const tex = surfaceTextures(scene).foam;
   const mk = (name, cap, pos, minB, maxB, d1, d2, size, life, alpha) => {
     const em = BABYLON.MeshBuilder.CreateBox(name + 'Em', { size: 0.01 }, scene);
@@ -156,31 +173,60 @@ function attachSpray(scene, root) {
     ps.start();
     return ps;
   };
+  // Scale emitters to the hull: ty models run 9-26 m, the sloop ~14 m, so the
+  // bow spray must sit at the stem instead of a fixed offset.
+  let L = 14;
+  try { const bb = boundsOf(root); const sz = bb.max.subtract(bb.min); if (sz.z > 4) L = sz.z; } catch { /* bounds not ready */ }
   const bow = mk('bowSpray', 140,
-    new BABYLON.Vector3(0, 0.9, 7.6),
+    new BABYLON.Vector3(0, 0.9, L * 0.54),
     new BABYLON.Vector3(-0.7, -0.2, -0.5), new BABYLON.Vector3(0.7, 0.4, 0.6),
-    new BABYLON.Vector3(-1.6, 2.2, 0.6), new BABYLON.Vector3(1.6, 4.6, 2.6),
+    // lateral + slightly aft velocity so the foam wraps the hull sides and
+    // stays visible from the stern follow camera, not just the bow view
+    new BABYLON.Vector3(-2.4, 2.0, -0.6), new BABYLON.Vector3(2.4, 4.2, 0.8),
     [0.5, 1.5], [0.45, 0.9], 0.75);
   const foam = mk('hullFoam', 90,
-    new BABYLON.Vector3(0, 0.25, 4.5),
+    new BABYLON.Vector3(0, 0.25, L * 0.32),
     new BABYLON.Vector3(-2.2, -0.1, -3.5), new BABYLON.Vector3(2.2, 0.2, 4.5),
     new BABYLON.Vector3(-0.6, 0.4, -1.2), new BABYLON.Vector3(0.6, 1.0, 0.4),
-    [0.8, 2.2], [0.6, 1.2], 0.35);
+    [0.8, 2.2], [0.6, 1.2], 0.5);
+  let __lastSp = -1, __myF = 0;
   const obs = scene.onBeforeRenderObservable.add(() => {
     __frames++;
+    __myF++;
     if (root.isDisposed()) { scene.onBeforeRenderObservable.remove(obs); return; }
     let sp = (root.userData && root.userData.sp) || 0;
-    if (DEV_MOVE) sp = Math.max(Math.abs(sp), 6);
+    if (DEV_MOVE) {
+      sp = Math.max(Math.abs(sp), 6);
+      // headless renders only a few frames; top the systems up manually so the
+      // bow spray is visible in screenshots instead of waiting on emitRate*dt.
+      if (bow.getActiveCount() < 50) bow.manualEmitCount = 60;
+      if (foam.getActiveCount() < 30) foam.manualEmitCount = 40;
+    }
     bow.emitRate = Math.max(0, Math.min(220, (sp - 2) * 45));
     foam.emitRate = Math.max(0, Math.min(90, (sp - 1) * 16));
+    __lastSp = sp;
   });
   sprays.set(root, { bow, foam, obs });
+  __roots.push(root);
+  // Dev-only: ?highcam parks the camera above the first ship for top-down
+  // inspection (headless has no mouse for the orbit controls). Runs in
+  // onBeforeRender so it wins over main.js' per-frame follow-cam placement.
+  if (typeof location !== 'undefined' && location.search.includes('highcam') && !__highcam.has(scene)) {
+    __highcam.add(scene);
+    scene.onBeforeRenderObservable.add(() => {
+      const r = __roots.find((q) => !q.isDisposed());
+      const cam = scene.activeCamera;
+      if (!r || !cam) return;
+      cam.position.set(r.position.x + 26, 34, r.position.z + 26);
+      cam.setTarget(new BABYLON.Vector3(r.position.x, 0, r.position.z));
+    });
+  }
   if (typeof location !== 'undefined' && location.search.includes('dbg')) {
     const el = document.createElement('div');
-    el.style.cssText = 'position:fixed;top:120px;left:16px;z-index:99;background:#000c;color:#0f0;font:11px monospace;padding:4px 8px;pointer-events:none';
+    el.style.cssText = `position:fixed;top:${260 + ((__sprays % 4) * 26)}px;left:16px;z-index:99;background:#000c;color:#0f0;font:11px monospace;padding:4px 8px;pointer-events:none`;
     document.body.appendChild(el);
     setInterval(() => {
-      el.textContent = `bow rate=${bow.emitRate.toFixed(0)} active=${bow.getActiveCount()} started=${bow.isStarted()} | frames=${__frames} err=${__err}`;
+      el.textContent = `bow rate=${bow.emitRate.toFixed(0)} active=${bow.getActiveCount()} dev=${DEV_MOVE ? 1 : 0} sp=${__lastSp} myF=${__myF} | fr=${__frames} bP=${__bP} bR=${__bR} wk=${__wakes} su=${__suN}/${__suC}/${__suW} err=${__err} cerr=${__cerr[0] || '-'}`;
     }, 500);
   }
 }
@@ -256,6 +302,11 @@ export async function preloadSloop(scene) {
   inner.position.set(-c.x * s, -0.35 - b.min.y, -c.z * s);
 
   sloopTpl = wrap;
+  // The template must never ghost-render at the map origin: a material-less
+  // sail node in a hidden-but-enabled template draws as a black spike on the
+  // horizon (the regression the island agent fixed in world.js). Clones are
+  // re-enabled explicitly in cloneNode.
+  wrap.setEnabled(false);
   return wrap;
 }
 
@@ -303,6 +354,7 @@ export function loadTyModel(scene, ty) {
     b = boundsOf(wrap);
     const c = b.min.add(b.max).scale(0.5);
     inner.position.set(-c.x * s, cfg.yBottom - b.min.y, -c.z * s);
+    wrap.setEnabled(false); // template hidden; cloneNode re-enables the clones
     return wrap;
   })().then((root) => { if (root) tyReady.set(ty, root); return root; }).catch(() => null);
   tyTpl.set(ty, p);
@@ -323,10 +375,12 @@ function cloneNode(src, parent, scene) {
     // geometry-less Meshes whose hull hangs off as a child — recurse manually
     // so those children survive the clone (otherwise the ship is invisible).
     const c = src.clone(src.name + '_c', parent, true);
+    c.setEnabled(true); // templates are disabled; clones must render
     for (const child of src.getChildren()) cloneNode(child, c, scene);
     return c;
   }
   const n = new BABYLON.TransformNode(src.name + '_c', scene);
+  n.setEnabled(true);
   n.parent = parent;
   n.position.copyFrom(src.position);
   n.rotation.copyFrom(src.rotation);
@@ -335,10 +389,30 @@ function cloneNode(src, parent, scene) {
   return n;
 }
 
+// GLB templates can carry nodes with no material (the ghost-black-sail bug):
+// a material-less mesh renders pure black under any lighting. Give every
+// material-less mesh in a freshly cloned ship a procedural fallback so it
+// reads as wood/canvas instead of a silhouette hole.
+function fixMaterials(root, scene) {
+  const tex = surfaceTextures(scene);
+  const wood = woodMat(scene, tex.wood, new BABYLON.Color3(0.45, 0.32, 0.20), 0.30);
+  const sail = sailMat(scene, tex.sail, new BABYLON.Color3(0.93, 0.91, 0.86));
+  for (const m of root.getChildMeshes()) {
+    if (m.material) continue;
+    m.material = /sail|flag|canvas|linen/i.test(m.name) ? sail : wood;
+  }
+}
+
 export function buildSloop(scene, factionId) {
+  __builds++;
+  {
+    const st = String(new Error().stack || '');
+    if (/snap|ShipNet|onMsg/.test(st)) __bR++; else __bP++;
+  }
   if (sloopTpl) {
     const root = new BABYLON.TransformNode('ship', scene);
     cloneNode(sloopTpl, root, scene);
+    fixMaterials(root, scene);
     attachSpray(scene, root);
     return root;
   }
@@ -357,11 +431,11 @@ export function buildSloop(scene, factionId) {
   const tex = surfaceTextures(scene);
   const WHITE = new BABYLON.Color3(1, 1, 1);
   const tintOf = (hex, k) => BABYLON.Color3.Lerp(WHITE, BABYLON.Color3.FromHexString(hx(hex)), k);
-  const hullMat = woodMat(scene, tex.wood, tintOf(f.hull, 0.35), 0.22);
-  const mastMat = woodMat(scene, tex.wood, BABYLON.Color3.FromHexString('#8a613a'), 0.20);
+  const hullMat = woodMat(scene, tex.wood, tintOf(f.hull, 0.28), 0.40);
+  const mastMat = woodMat(scene, tex.wood, BABYLON.Color3.FromHexString('#8a613a'), 0.30);
   const sailM = sailMat(scene, tex.sail, tintOf(f.sail, 0.5));
   const accMat = mkMat(f.accent, f.accent); // faction trim keeps its pure colour
-  const deckMat = woodMat(scene, tex.wood, BABYLON.Color3.FromHexString('#c9a06a'), 0.20);
+  const deckMat = woodMat(scene, tex.wood, BABYLON.Color3.FromHexString('#c9a06a'), 0.34);
   const cannonMat = mkMat('#22252a');
 
   const g = new BABYLON.TransformNode('ship', scene);
@@ -445,6 +519,8 @@ export function buildEntityModel(scene, ty, factionId) {
   if (root) {
     const g = new BABYLON.TransformNode('ship', scene);
     cloneNode(root, g, scene);
+    fixMaterials(g, scene);
+    attachSpray(scene, g); // remote ships spray too; ShipNet.update feeds userData.sp
     return g;
   }
   return buildSloop(scene, factionId); // template still loading — graceful placeholder
@@ -538,13 +614,9 @@ varying float va;
 void main(){ gl_FragColor = vec4(${typeof location !== 'undefined' && location.search.includes('dbg') ? '1.0, 0.0, 0.0, 1.0' : '0.93, 0.97, 1.0, va'}); }
 `;
 
-export function createWake(scene, origin) {
-  // M7B (directive §7): wake vertices are baked into a float32 geometry buffer,
-  // so they must be built in RENDER space (absolute − origin). History points
-  // stay absolute; the origin object is mutated in place on rebase, so wakes
-  // re-anchor automatically on the next update. origin may be null (legacy).
-  const ox = () => (origin ? origin.x : 0);
-  const oz = () => (origin ? origin.z : 0);
+export function createWake(scene) {
+  __wakes++;
+  const wkN = ++__wkN;
   BABYLON.Effect.ShadersStore['tdWakeCVertexShader'] = WAKE_VERT;
   BABYLON.Effect.ShadersStore['tdWakeCFragmentShader'] = WAKE_FRAG;
 
@@ -580,10 +652,20 @@ export function createWake(scene, origin) {
   let pushes = 0;
   if (typeof location !== 'undefined' && location.search.includes('dbg')) {
     const el = document.createElement('div');
-    el.style.cssText = 'position:fixed;top:150px;left:16px;z-index:99;background:#000c;color:#ff0;font:11px monospace;padding:4px 8px;pointer-events:none';
+    el.style.cssText = `position:fixed;top:${150 + (wkN % 3) * 28}px;left:16px;z-index:99;background:#000c;color:#ff0;font:11px monospace;padding:4px 8px;pointer-events:none`;
     document.body.appendChild(el);
     setInterval(() => {
-      el.textContent = `wake pts=${pts.length} pushes=${pushes} en=${mesh.isEnabled()} vis=${mesh.isVisible} ready=${mesh.material.isReady(mesh)} p0=${pos[0].toFixed(1)},${pos[2].toFixed(1)} a0=${col[3].toFixed(2)}`;
+      let sc = 'na';
+      try {
+        const cam = scene.activeCamera;
+        if (cam && pts.length) {
+          const w = new BABYLON.Vector3(pos[0], pos[1], pos[2]);
+          const vp = cam.viewport.toGlobal(scene.getEngine().getRenderWidth(), scene.getEngine().getRenderHeight());
+          const pr = BABYLON.Vector3.Project(w, BABYLON.Matrix.Identity(), scene.getTransformMatrix(), vp);
+          sc = `${pr.x.toFixed(0)},${pr.y.toFixed(0)},${pr.z.toFixed(2)}`;
+        }
+      } catch (e) { sc = 'err'; }
+      el.textContent = `wk#${wkN} pts=${pts.length} pushes=${pushes} en=${mesh.isEnabled()} vis=${mesh.isVisible} ready=${mesh.material.isReady(mesh)} p0=${pos[0].toFixed(1)},${pos[1].toFixed(2)},${pos[2].toFixed(1)} a0=${col[3].toFixed(2)} sc=${sc}`;
     }, 500);
   }
   return {
@@ -593,15 +675,20 @@ export function createWake(scene, origin) {
       pushes++;
       if (DEV_MOVE) {
         // dev-only: fake 6 m/s of travel so a stationary devui ship still lays
-        // a visible wake trail behind it in headless screenshots.
+        // a visible wake trail behind it in headless screenshots. Headless
+        // swiftshader manages only a handful of frames, so use the real frame
+        // delta (clamped) and lay a point on every push — otherwise the trail
+        // never clears the 1.6 m placement gate.
         sp = Math.max(Math.abs(sp), 6);
-        vd += 6 * Math.min(0.1, vt === null ? 0 : (now - vt) / 1000);
+        // min 0.34 s step => >=2 m per push so a 4-frame headless run still
+        // lays an ~8 m trail instead of a stub hidden under the hull
+        vd += 6 * (vt === null ? 1.0 : Math.min(2.5, Math.max(1.0, (now - vt) / 1000)));
         vt = now;
         x -= Math.sin(h) * vd;
         z -= Math.cos(h) * vd;
       }
       if (lx !== null && Math.hypot(x - lx, z - lz) > 40) { pts.length = 0; lx = null; } // teleport guard
-      if (lx === null || Math.hypot(x - lx, z - lz) > 1.6) {
+      if (DEV_MOVE || lx === null || Math.hypot(x - lx, z - lz) > 1.6) {
         pts.unshift({ x, z, h, sp, t: now });
         if (pts.length > WAKE_MAX) pts.pop();
         lx = x; lz = z;
@@ -623,23 +710,22 @@ export function createWake(scene, origin) {
         const spF = 0.55 + 0.45 * Math.min(1.2, Math.abs(p.sp) / 8);
         // Kelvin widening, clamped to the hull half-beam so the wake starts at
         // the full transom width; slightly wider arms so a moving ship reads.
-        const hw = Math.min(9, Math.max(2.6, d * 0.42)) * spF;
+        const hw = Math.min(9, Math.max(3.0, d * 0.42)) * spF;
         const px = Math.cos(p.h), pz = -Math.sin(p.h); // perpendicular to heading
         // speed gate softened (0.30 floor) so low-mid speeds still leave a trail
         let fade = Math.exp(-age / 9) * Math.max(0, 1 - d / 95) * Math.min(1, 0.30 + Math.abs(p.sp) / 5);
         if (camPos) { // fade distant wakes into the sea fog instead of punching through
-          const dCam = Math.hypot(p.x - ox() - camPos.x, p.z - oz() - camPos.z); // camPos is render-space
+          const dCam = Math.hypot(p.x - camPos.x, p.z - camPos.z);
           const tt = Math.max(0, Math.min(1, (dCam - fogB) / (fogA - fogB)));
           fade *= 1 - tt * tt * (3 - 2 * tt);
         }
         const y = (wave ? wave(p.x, p.z) : 0) + 0.25;
         const armA = fade * 0.95, midA = fade * 0.30;
         const o = i * 12;
-        const bx = p.x - ox(), bz = p.z - oz(); // render-space ribbon centre
-        pos[o] = bx + px * hw; pos[o + 1] = y; pos[o + 2] = bz + pz * hw;
-        pos[o + 3] = bx + px * hw * 0.5; pos[o + 4] = y; pos[o + 5] = bz + pz * hw * 0.5;
-        pos[o + 6] = bx - px * hw * 0.5; pos[o + 7] = y; pos[o + 8] = bz - pz * hw * 0.5;
-        pos[o + 9] = bx - px * hw; pos[o + 10] = y; pos[o + 11] = bz - pz * hw;
+        pos[o] = p.x + px * hw; pos[o + 1] = y; pos[o + 2] = p.z + pz * hw;
+        pos[o + 3] = p.x + px * hw * 0.5; pos[o + 4] = y; pos[o + 5] = p.z + pz * hw * 0.5;
+        pos[o + 6] = p.x - px * hw * 0.5; pos[o + 7] = y; pos[o + 8] = p.z - pz * hw * 0.5;
+        pos[o + 9] = p.x - px * hw; pos[o + 10] = y; pos[o + 11] = p.z - pz * hw;
         const q = i * 16;
         col[q + 3] = armA; col[q + 7] = midA; col[q + 11] = midA; col[q + 15] = armA;
       }
@@ -654,25 +740,16 @@ export function createWake(scene, origin) {
 }
 
 export class ShipNet {
-  // M7B: originRoot parents every per-ship node (root/tag/hpbar) so their absolute
-  // float64 .position values compose to small render-space world matrices; origin
-  // (the {x,z} object, mutated in place on rebase) feeds the render-space camera
-  // facing/distance math and the wake ribbon. Both default to null (legacy mode).
-  constructor(scene, originRoot = null, origin = null) {
-    this.scene = scene; this.map = new Map();
-    this.originRoot = originRoot; this.origin = origin;
-  }
+  constructor(scene) { this.scene = scene; this.map = new Map(); }
   snap(id, x, z, h, f, lv, ty, n, sp, hp, hm) {
     let s = this.map.get(id);
     if (!s) {
       const g = buildEntityModel(this.scene, ty, f);
-      s = { g, buf: [], last: null, wake: createWake(this.scene, this.origin) };
-      if (this.originRoot) g.parent = this.originRoot;
-      if (n) { s.tag = makeTag(this.scene, n); if (this.originRoot) s.tag.parent = this.originRoot; }
+      s = { g, buf: [], last: null, wake: createWake(this.scene) };
+      if (n) { s.tag = makeTag(this.scene, n); }
       // Enemy healthbar (ty >= 1). The player sloop (ty 0) never gets one.
       if (ty >= 1) {
         s.hpbar = makeHealthBar(this.scene);
-        if (this.originRoot) s.hpbar.root.parent = this.originRoot;
         s.hp = hp; s.hpMax = hm || hp;
         try { const b = boundsOf(g); s.hpY = Math.max(4, b.max.y + 2); } catch (_) { s.hpY = 12; }
       }
@@ -698,52 +775,70 @@ export class ShipNet {
     }
     this.map.delete(id);
   }
-  update(now, waveFn, camPos, vis, origin) {
-    // M7B: origin (or this.origin) lets the LOD/tag/healthbar math compare the
-    // ABSOLUTE ship position against the RENDER-space camera correctly at any
-    // map scale. s.g.position itself stays absolute — the originRoot parent
-    // rebases it for the GPU.
-    const org = origin || this.origin;
-    const ox = org ? org.x : 0, oz = org ? org.z : 0;
+  update(now, waveFn, camPos, vis) {
     const delay = 150;
     for (const [id, s] of this.map) {
+      __suN++;
       const bt = now - delay;
       let a = null, b = null;
       for (let i = 0; i < s.buf.length - 1; i++) {
         if (s.buf[i].t <= bt && s.buf[i + 1].t >= bt) { a = s.buf[i]; b = s.buf[i + 1]; break; }
       }
       if (!a && s.buf.length) { a = b = s.buf[s.buf.length - 1]; }
-      if (!a) continue;
+      if (!a) { __suC++; continue; }
       let t = 0.5;
       if (b && b.t > a.t) t = Math.max(0, Math.min(1, (bt - a.t) / (b.t - a.t)));
       const x = a.x + (b ? (b.x - a.x) * t : 0), z = a.z + (b ? (b.z - a.z) * t : 0);
       let h = a.h;
       if (b) { let dh = b.h - a.h; while (dh > Math.PI) dh -= Math.PI * 2; while (dh < -Math.PI) dh += Math.PI * 2; h = a.h + dh * t; }
-      s.g.position.set(x, waveFn ? waveFn(x, z) * 0.5 : 0, z);
+      // Buoyancy: sample the Gerstner surface at 5 points around the hull and
+      // ease heave/pitch/roll toward it. The server owns x/z/heading — this is
+      // purely visual, layered on top. waveFn already carries time + weather
+      // amp, so CALM stays gentle and TEMPEST turns violent.
+      const cfg = TY_MODELS[s.ty] || null;
+      const L = cfg ? cfg.len : 13, B = L * 0.32;
+      const fx = Math.sin(h), fz = Math.cos(h);
+      const wv = waveFn || (() => 0);
+      const hC = wv(x, z);
+      const hBow = wv(x + fx * L * 0.42, z + fz * L * 0.42);
+      const hStern = wv(x - fx * L * 0.42, z - fz * L * 0.42);
+      const hPort = wv(x - fz * B * 0.5, z + fx * B * 0.5);
+      const hStbd = wv(x + fz * B * 0.5, z - fx * B * 0.5);
+      const wantY = (hC + hBow + hStern + hPort + hStbd) / 5 - 0.3; // sit at draft
+      const wantP = Math.atan2(hStern - hBow, L * 0.84);
+      const wantR = Math.atan2(hPort - hStbd, B) * 0.6;
+      const dtB = Math.min(0.1, Math.max(0, (now - (s.bT || now)) / 1000));
+      s.bT = now;
+      const kB = 1 - Math.exp(-dtB / 0.35); // ~0.35 s time constant: swells read as motion, not jitter
+      s.bY = s.bY === undefined ? wantY : s.bY + (wantY - s.bY) * kB;
+      s.bP = s.bP === undefined ? wantP : s.bP + (wantP - s.bP) * kB;
+      s.bR = s.bR === undefined ? wantR : s.bR + (wantR - s.bR) * kB;
+      s.g.position.set(x, s.bY, z);
       s.g.rotation.y = h;
-      s.g.rotation.x = 0.04;
+      s.g.rotation.x = s.bP; // Babylon euler order YXZ — pitch/roll under heading
+      s.g.rotation.z = s.bR;
       if (!s.g.userData) s.g.userData = {};
       s.g.userData.sp = a.sp || 0; // drives the bow-spray particle rate
       // vC LOD: ships beyond 900 m are disabled; name tags stay visible.
       if (camPos) {
-        const rx = x - ox, rz = z - oz; // render-space ship pos (camPos is rebased)
-        const dCam = Math.hypot(rx - camPos.x, rz - camPos.z);
+        const dCam = BABYLON.Vector3.Distance(s.g.position, camPos);
         s.g.setEnabled(dCam <= 900);
         if (s.tag) {
-          s.tag.position.set(x, 17, z); // absolute local under originRoot
-          s.tag.rotation.y = Math.atan2(camPos.x - rx, camPos.z - rz);
+          s.tag.position.set(x, 17, z);
+          s.tag.rotation.y = Math.atan2(camPos.x - x, camPos.z - z);
           s.tag.material.alpha = Math.max(0, Math.min(1, 1.3 - dCam / 700));
         }
         if (s.hpbar) {
           const a = Math.max(0, Math.min(1, 1.3 - dCam / 700));
           s.hpbar.root.position.set(x, s.hpY || 12, z);
-          s.hpbar.root.rotation.y = Math.atan2(camPos.x - rx, camPos.z - rz);
+          s.hpbar.root.rotation.y = Math.atan2(camPos.x - x, camPos.z - z);
           s.hpbar.set(s.hpMax > 0 ? (s.hp || 0) / s.hpMax : 1);
           s.hpbar.fade(a);
           s.hpbar.root.setEnabled(dCam <= 900 && a > 0.02);
         }
       }
       if (s.wake) {
+        __suW++;
         s.wake.push(x, z, h, a.sp || 0, now);
         s.wake.update(now, waveFn ? (wx, wz) => waveFn(wx, wz) * 0.5 : null, camPos, vis);
       }
@@ -756,12 +851,8 @@ export class ShipNet {
 // 12 splash) — acquire/release instead of new/dispose per shot. Each pooled
 // mesh owns one material clone so opacity animates per instance (Deep QC SH6).
 export class Shots {
-  // M7B: pooled meshes are parented to originRoot — their .position stays absolute
-  // (fire()/volley()/splash() callers pass absolute coords) while the world matrix
-  // rebases for the float32 GPU upload.
-  constructor(scene, originRoot = null) {
+  constructor(scene) {
     this.scene = scene;
-    this.originRoot = originRoot;
     this.list = [];
     this.pools = { shot: [], flash: [], puff: [], splash: [] };
     this.free = { shot: [], flash: [], puff: [], splash: [] };
@@ -776,7 +867,6 @@ export class Shots {
       mesh.isPickable = false;
       mesh.material = mat;
       mesh.setEnabled(false);
-      if (this.originRoot) mesh.parent = this.originRoot;
       this.pools[kind].push(mesh);
       this.free[kind].push(mesh);
     };
@@ -799,7 +889,6 @@ export class Shots {
     mesh.material = this.pools[kind][0].material.clone();
     mesh.setEnabled(true);
     mesh.isPickable = false;
-    if (this.originRoot) mesh.parent = this.originRoot;
     this.pools[kind].push(mesh);
     return mesh;
   }

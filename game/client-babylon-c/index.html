@@ -26,12 +26,6 @@
   #warrow{display:inline-block;transition:transform .5s;color:#9ecbff;font-size:15px}
   #zone{margin-top:8px;background:#00000077;border:1px solid #ffffff2a;border-radius:8px;padding:6px 12px;font-size:12px}
   #bl{bottom:14px;left:16px;font-size:12px;opacity:.8;background:#00000066;border-radius:8px;padding:6px 10px}
-  /* M6 ship yard + quest log buttons (bottom-left, above the key-hint bar) */
-  #yardBtn,#questBtn{position:fixed;bottom:52px;z-index:7;width:34px;height:34px;border-radius:50%;border:1px solid #ffffff2a;background:#00000077;color:#e8eef5;font-size:15px;cursor:pointer;line-height:1}
-  #yardBtn{left:16px}
-  #questBtn{left:56px}
-  #yardBtn:hover,#questBtn:hover{background:#000000bb}
-  #yardBtn.off{opacity:.45} /* not docked — panel refuses to open (toast instead) */
   #toasts{bottom:70px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:6px;align-items:center}
   .toast{background:#000000aa;border:1px solid #c9a22766;color:#ffe9a8;padding:7px 16px;border-radius:16px;font-size:13px;animation:tfade 4s forwards}
   @keyframes tfade{0%{opacity:0;translate:0 8px}8%{opacity:1;translate:0 0}80%{opacity:1}100%{opacity:0}}
@@ -42,7 +36,7 @@
   .dmg{position:fixed;z-index:7;color:#ffd76a;font-weight:700;font-size:15px;pointer-events:none;text-shadow:0 1px 2px #000;animation:dmgf .8s forwards}
   @keyframes dmgf{0%{opacity:1;translate:0 0}100%{opacity:0;translate:0 -34px}}
   #flash{position:fixed;inset:0;z-index:9;pointer-events:none;background:radial-gradient(ellipse at center, transparent 55%, #ff000066 100%);opacity:0;transition:opacity .12s}
-  #admin{position:fixed;bottom:14px;right:130px;z-index:6;font-size:12px} /* shifted left of the logout button (M3b) */
+  #admin{position:fixed;bottom:14px;right:60px;z-index:6;font-size:12px}
   #admin a{color:#9ecbff;text-decoration:none;border:1px solid #ffffff2a;border-radius:8px;padding:5px 10px;background:#00000077}
   /* settings + cannon HUD */
   #gearBtn{position:fixed;bottom:14px;right:16px;z-index:7;width:34px;height:34px;border-radius:50%;border:1px solid #ffffff2a;background:#00000077;color:#e8eef5;font-size:17px;cursor:pointer;line-height:1}
@@ -122,29 +116,6 @@
   #mapHint{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:2;background:#00000088;border-radius:12px;padding:5px 14px;font-size:11px;opacity:.75;pointer-events:none;white-space:nowrap}
   #mapBtn{position:fixed;bottom:14px;right:200px;z-index:7;width:34px;height:34px;border-radius:50%;border:1px solid #ffffff2a;background:#00000077;color:#e8eef5;font-size:15px;cursor:pointer;line-height:1}
   #mapBtn:hover{background:#000000bb}
-  /* M3b login gate (SPEC §9.1 — no guest access) */
-  #authOv{position:fixed;inset:0;z-index:25;background:radial-gradient(1200px 700px at 50% 30%,#0d2b46,#06121e 75%);display:flex;align-items:center;justify-content:center}
-  #authOv.hidden{display:none}
-  #authCard{width:380px;max-width:calc(100vw - 32px);background:#0b1c2cdd;border:1px solid #ffffff22;border-radius:14px;padding:26px 28px 22px;box-shadow:0 18px 60px #00000088;text-align:center}
-  #authCard h1{margin:0;font-size:26px;letter-spacing:5px;color:#e8ecf2;text-shadow:0 2px 12px #000}
-  #authCard .tag{opacity:.7;font-size:11px;letter-spacing:2px;margin-top:4px}
-  #authTabs{display:flex;gap:6px;margin:18px 0 14px}
-  .atab{flex:1;background:#0b1c2c;border:1px solid #ffffff2a;color:#9fb3c8;border-radius:8px;padding:8px 0;font-size:13px;font-weight:700;letter-spacing:1px;cursor:pointer}
-  .atab.sel{background:linear-gradient(180deg,#c9a227,#a8861d);color:#141414;border-color:#c9a227}
-  #authCard form{display:flex;flex-direction:column;gap:10px}
-  #authCard input{background:#0b1c2c;border:1px solid #ffffff33;color:#fff;border-radius:8px;padding:10px 12px;font-size:14px;outline:none;width:100%;box-sizing:border-box}
-  #authCard input:focus{border-color:#c9a22799}
-  #authCard form button[type=submit]{background:linear-gradient(180deg,#c9a227,#a8861d);border:none;color:#141414;font-weight:700;font-size:14px;border-radius:8px;padding:10px 0;cursor:pointer;letter-spacing:1px;margin-top:2px}
-  #authCard form button[type=submit]:disabled{opacity:.4;cursor:default}
-  #authErr{display:none;margin-top:12px;background:#3d0a0a88;border:1px solid #e0313166;color:#ffa8a8;border-radius:8px;padding:8px 10px;font-size:12px;line-height:1.4}
-  #authErr.on{display:block}
-  #authOr{display:flex;align-items:center;gap:10px;margin:14px 0 10px;color:#9fb3c8;font-size:11px;letter-spacing:2px}
-  #authOr::before,#authOr::after{content:'';flex:1;height:1px;background:#ffffff22}
-  #discordBtn{width:100%;background:#0b1c2c;border:1px solid #ffffff33;color:#e8eef5;border-radius:8px;padding:10px 0;font-size:13px;cursor:pointer}
-  #discordBtn:hover{background:#16324c}
-  #signedAs{font-size:12px;color:#c9a227;letter-spacing:1px;min-height:16px}
-  #logoutBtn{position:fixed;bottom:14px;right:56px;z-index:7;height:34px;border-radius:17px;border:1px solid #ffffff2a;background:#00000077;color:#e8eef5;font-size:12px;cursor:pointer;padding:0 12px;line-height:1}
-  #logoutBtn:hover{background:#000000bb;border-color:#e0313166}
 </style>
 <script src="https://cdn.babylonjs.com/babylon.js"></script>
 <script src="https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js"></script>
@@ -153,41 +124,12 @@
 <body>
 <canvas id="c"></canvas>
 
-<!-- M3b login gate (SPEC §9.1): shown first; the faction picker (#ov) stays
-     hidden until the account check passes. -->
-<div id="authOv">
-  <div id="authCard">
-    <h1>THEY DROWN</h1>
-    <div class="tag">NAVAL PVPVE · 1680–1750 · CAPTAIN'S QUARTERS</div>
-    <div id="authTabs">
-      <button type="button" id="tabLogin" class="atab sel">Login</button>
-      <button type="button" id="tabReg" class="atab">Register</button>
-    </div>
-    <form id="loginForm">
-      <input id="liUser" placeholder="Captain name or email" autocomplete="username" maxlength="64">
-      <input id="liPass" type="password" placeholder="Password" autocomplete="current-password">
-      <button type="submit" id="liBtn">LOGIN</button>
-    </form>
-    <form id="regForm" style="display:none">
-      <input id="rgCap" placeholder="Captain name" autocomplete="username" maxlength="16">
-      <input id="rgEmail" type="email" placeholder="Email" autocomplete="email">
-      <input id="rgPass" type="password" placeholder="Password" autocomplete="new-password">
-      <input id="rgPass2" type="password" placeholder="Confirm password" autocomplete="new-password">
-      <button type="submit" id="rgBtn">CREATE ACCOUNT</button>
-    </form>
-    <div id="authErr"></div>
-    <div id="authOr">OR</div>
-    <button type="button" id="discordBtn">Continue with Discord</button>
-  </div>
-</div>
-
-<div id="ov" style="display:none">
+<div id="ov">
   <h1>THEY DROWN</h1>
   <div class="tag">NAVAL PVPVE · 1680–1750 · CHOOSE YOUR FLAG</div>
-  <div id="signedAs"></div>
   <div id="cards"></div>
   <div id="join">
-    <input id="nameIn" placeholder="Sailor name…" maxlength="16" readonly>
+    <input id="nameIn" placeholder="Sailor name…" maxlength="16">
     <button id="start" disabled>SET SAIL</button>
   </div>
 </div>
@@ -202,9 +144,7 @@
   <span id="wchip">— <span id="warrow">➤</span> <span id="wspd"></span></span>
   <div id="zone">—</div>
 </div>
-<div class="hud" id="bl">W/S throttle · A/D helm · SPACE/CLICK fire · 1-5 skills · M map · B ship yard · J quests · RMB free view (persists, C recenters)</div>
-<button id="questBtn" title="Quest log (J)">⚑</button>
-<button id="yardBtn" title="Ship yard (B) — docked only">⚓</button>
+<div class="hud" id="bl">W/S throttle · A/D helm · SPACE/CLICK fire · 1-5 skills · M map</div>
 <div id="xh"><i id="xi"></i></div>
 <div id="badge" class="safe">SAFE</div>
 <div id="insp"></div>
@@ -214,7 +154,6 @@
 <div id="skillbar"></div>
 <div id="perfChip"></div>
 <button id="gearBtn" title="Settings">⚙</button>
-<button id="logoutBtn" title="Log out">⏻ Log out</button>
 <div id="setPanel">
   <div class="srow"><label>Sea glare</label><input id="glareIn" type="range" min="0" max="1" step="0.05"><span id="glareVal">45%</span></div>
   <div class="srow"><label>Camera shake</label><input id="shakeIn" type="checkbox"></div>
@@ -242,7 +181,14 @@
   </div>
   <div id="mapHint">WHEEL / +− ZOOM · DRAG PAN · DBL-CLICK ZOOM IN · M OR ESC CLOSE</div>
 </div>
+<!-- SPEC §10 / audit #8: the admin entry must NEVER be visible to normal players.
+     Hidden by default; revealed only when this browser holds an admin session
+     (the /admin/ page stores it in same-origin localStorage as 'td_admin' after
+     a successful admin-token login). The admin page itself keeps working as-is. -->
 <div id="admin" style="display:none"><a href="/admin/" target="_blank">⚙ admin / support</a></div>
+<script>
+try { if (localStorage.getItem('td_admin')) document.getElementById('admin').style.display = 'block'; } catch (_) {}
+</script>
 
 <script type="module" src="/babylon-c/js/main.js"></script>
 </body>

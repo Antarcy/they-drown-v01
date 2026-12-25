@@ -52,16 +52,8 @@ export async function createFFTOcean(scene, camera, opts = {}) {
     }
   }
 
-  // M7B (directive §7): the displacement/foam fields are periodic per cascade
-  // lengthScale ([250, 17, 5] → LCM 4250 m). Exposing the LCM lets main.js snap
-  // the floating render origin to it, so rebases shift GPU sampling by exact
-  // integer tile periods — phase-continuous, zero visual change.
-  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
-  const lcm = (a, b) => (a / gcd(a, b)) * b;
-  const tileSize = (wg.lengthScale || [250, 17, 5]).reduce(lcm, 1);
-
   const api = {
-    size, depthRenderer, skybox, buoyancy, material, geometry, wavesSettings, wg, tileSize,
+    size, depthRenderer, skybox, buoyancy, material, geometry, wavesSettings, wg,
 
     // weather → JONSWAP spectrum params (ws = wind speed m/s, wd = direction rad)
     setWeather(w) {
@@ -78,15 +70,6 @@ export async function createFFTOcean(scene, camera, opts = {}) {
 
     // CPU sample of the FFT displacement map (world XZ → water surface Y)
     heightAt(x, z) {
-      // M7B (directive §7): wrap to the cascade tile period in float64 BEFORE
-      // sampling. The height map is periodic per tile, so this is a phase-exact
-      // no-op (Buoyancy also wraps texel coords internally with floor + &mask,
-      // exact for float64 at any coordinate) — it just keeps the sampled values
-      // small and the division float64-exact at 780 km. Zero visual change.
-      if (tileSize > 0) {
-        x = ((x % tileSize) + tileSize) % tileSize;
-        z = ((z % tileSize) + tileSize) % tileSize;
-      }
       const h = buoyancy.getWaterHeight(new BABYLON.Vector3(x, 0, z));
       return typeof h === 'number' && isFinite(h) ? h : 0;
     },
