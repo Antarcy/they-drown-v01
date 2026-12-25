@@ -538,7 +538,13 @@ varying float va;
 void main(){ gl_FragColor = vec4(${typeof location !== 'undefined' && location.search.includes('dbg') ? '1.0, 0.0, 0.0, 1.0' : '0.93, 0.97, 1.0, va'}); }
 `;
 
-export function createWake(scene) {
+export function createWake(scene, origin) {
+  // M7B (directive §7): wake vertices are baked into a float32 geometry buffer,
+  // so they must be built in RENDER space (absolute − origin). History points
+  // stay absolute; the origin object is mutated in place on rebase, so wakes
+  // re-anchor automatically on the next update. origin may be null (legacy).
+  const ox = () => (origin ? origin.x : 0);
+  const oz = () => (origin ? origin.z : 0);
   BABYLON.Effect.ShadersStore['tdWakeCVertexShader'] = WAKE_VERT;
   BABYLON.Effect.ShadersStore['tdWakeCFragmentShader'] = WAKE_FRAG;
 
@@ -622,17 +628,18 @@ export function createWake(scene) {
         // speed gate softened (0.30 floor) so low-mid speeds still leave a trail
         let fade = Math.exp(-age / 9) * Math.max(0, 1 - d / 95) * Math.min(1, 0.30 + Math.abs(p.sp) / 5);
         if (camPos) { // fade distant wakes into the sea fog instead of punching through
-          const dCam = Math.hypot(p.x - camPos.x, p.z - camPos.z);
+          const dCam = Math.hypot(p.x - ox() - camPos.x, p.z - oz() - camPos.z); // camPos is render-space
           const tt = Math.max(0, Math.min(1, (dCam - fogB) / (fogA - fogB)));
           fade *= 1 - tt * tt * (3 - 2 * tt);
         }
         const y = (wave ? wave(p.x, p.z) : 0) + 0.25;
         const armA = fade * 0.95, midA = fade * 0.30;
         const o = i * 12;
-        pos[o] = p.x + px * hw; pos[o + 1] = y; pos[o + 2] = p.z + pz * hw;
-        pos[o + 3] = p.x + px * hw * 0.5; pos[o + 4] = y; pos[o + 5] = p.z + pz * hw * 0.5;
-        pos[o + 6] = p.x - px * hw * 0.5; pos[o + 7] = y; pos[o + 8] = p.z - pz * hw * 0.5;
-        pos[o + 9] = p.x - px * hw; pos[o + 10] = y; pos[o + 11] = p.z - pz * hw;
+        const bx = p.x - ox(), bz = p.z - oz(); // render-space ribbon centre
+        pos[o] = bx + px * hw; pos[o + 1] = y; pos[o + 2] = bz + pz * hw;
+        pos[o + 3] = bx + px * hw * 0.5; pos[o + 4] = y; pos[o + 5] = bz + pz * hw * 0.5;
+        pos[o + 6] = bx - px * hw * 0.5; pos[o + 7] = y; pos[o + 8] = bz - pz * hw * 0.5;
+        pos[o + 9] = bx - px * hw; pos[o + 10] = y; pos[o + 11] = bz - pz * hw;
         const q = i * 16;
         col[q + 3] = armA; col[q + 7] = midA; col[q + 11] = midA; col[q + 15] = armA;
       }
@@ -647,16 +654,25 @@ export function createWake(scene) {
 }
 
 export class ShipNet {
-  constructor(scene) { this.scene = scene; this.map = new Map(); }
+  // M7B: originRoot parents every per-ship node (root/tag/hpbar) so their absolute
+  // float64 .position values compose to small render-space world matrices; origin
+  // (the {x,z} object, mutated in place on rebase) feeds the render-space camera
+  // facing/distance math and the wake ribbon. Both default to null (legacy mode).
+  constructor(scene, originRoot = null, origin = null) {
+    this.scene = scene; this.map = new Map();
+    this.originRoot = originRoot; this.origin = origin;
+  }
   snap(id, x, z, h, f, lv, ty, n, sp, hp, hm) {
     let s = this.map.get(id);
     if (!s) {
       const g = buildEntityModel(this.scene, ty, f);
-      s = { g, buf: [], last: null, wake: createWake(this.scene) };
-      if (n) { s.tag = makeTag(this.scene, n); }
+      s = { g, buf: [], last: null, wake: createWake(this.scene, this.origin) };
+      if (this.originRoot) g.parent = this.originRoot;
+      if (n) { s.tag = makeTag(this.scene, n); if (this.originRoot) s.tag.parent = this.originRoot; }
       // Enemy healthbar (ty >= 1). The player sloop (ty 0) never gets one.
       if (ty >= 1) {
         s.hpbar = makeHealthBar(this.scene);
+        if (this.originRoot) s.hpbar.root.parent = this.originRoot;
         s.hp = hp; s.hpMax = hm || hp;
         try { const b = boundsOf(g); s.hpY = Math.max(4, b.max.y + 2); } catch (_) { s.hpY = 12; }
       }
@@ -682,7 +698,13 @@ export class ShipNet {
     }
     this.map.delete(id);
   }
-  update(now, waveFn, camPos, vis) {
+  update(now, waveFn, camPos, vis, origin) {
+    // M7B: origin (or this.origin) lets the LOD/tag/healthbar math compare the
+    // ABSOLUTE ship position against the RENDER-space camera correctly at any
+    // map scale. s.g.position itself stays absolute — the originRoot parent
+    // rebases it for the GPU.
+    const org = origin || this.origin;
+    const ox = org ? org.x : 0, oz = org ? org.z : 0;
     const delay = 150;
     for (const [id, s] of this.map) {
       const bt = now - delay;
@@ -704,17 +726,18 @@ export class ShipNet {
       s.g.userData.sp = a.sp || 0; // drives the bow-spray particle rate
       // vC LOD: ships beyond 900 m are disabled; name tags stay visible.
       if (camPos) {
-        const dCam = BABYLON.Vector3.Distance(s.g.position, camPos);
+        const rx = x - ox, rz = z - oz; // render-space ship pos (camPos is rebased)
+        const dCam = Math.hypot(rx - camPos.x, rz - camPos.z);
         s.g.setEnabled(dCam <= 900);
         if (s.tag) {
-          s.tag.position.set(x, 17, z);
-          s.tag.rotation.y = Math.atan2(camPos.x - x, camPos.z - z);
+          s.tag.position.set(x, 17, z); // absolute local under originRoot
+          s.tag.rotation.y = Math.atan2(camPos.x - rx, camPos.z - rz);
           s.tag.material.alpha = Math.max(0, Math.min(1, 1.3 - dCam / 700));
         }
         if (s.hpbar) {
           const a = Math.max(0, Math.min(1, 1.3 - dCam / 700));
           s.hpbar.root.position.set(x, s.hpY || 12, z);
-          s.hpbar.root.rotation.y = Math.atan2(camPos.x - x, camPos.z - z);
+          s.hpbar.root.rotation.y = Math.atan2(camPos.x - rx, camPos.z - rz);
           s.hpbar.set(s.hpMax > 0 ? (s.hp || 0) / s.hpMax : 1);
           s.hpbar.fade(a);
           s.hpbar.root.setEnabled(dCam <= 900 && a > 0.02);
@@ -733,8 +756,12 @@ export class ShipNet {
 // 12 splash) — acquire/release instead of new/dispose per shot. Each pooled
 // mesh owns one material clone so opacity animates per instance (Deep QC SH6).
 export class Shots {
-  constructor(scene) {
+  // M7B: pooled meshes are parented to originRoot — their .position stays absolute
+  // (fire()/volley()/splash() callers pass absolute coords) while the world matrix
+  // rebases for the float32 GPU upload.
+  constructor(scene, originRoot = null) {
     this.scene = scene;
+    this.originRoot = originRoot;
     this.list = [];
     this.pools = { shot: [], flash: [], puff: [], splash: [] };
     this.free = { shot: [], flash: [], puff: [], splash: [] };
@@ -749,6 +776,7 @@ export class Shots {
       mesh.isPickable = false;
       mesh.material = mat;
       mesh.setEnabled(false);
+      if (this.originRoot) mesh.parent = this.originRoot;
       this.pools[kind].push(mesh);
       this.free[kind].push(mesh);
     };
@@ -771,6 +799,7 @@ export class Shots {
     mesh.material = this.pools[kind][0].material.clone();
     mesh.setEnabled(true);
     mesh.isPickable = false;
+    if (this.originRoot) mesh.parent = this.originRoot;
     this.pools[kind].push(mesh);
     return mesh;
   }

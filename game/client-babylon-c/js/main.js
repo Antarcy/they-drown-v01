@@ -93,10 +93,38 @@ camera.maxZ = 6000;
 camera.setTarget(BABYLON.Vector3.Zero());
 addEventListener('resize', () => engine.resize());
 
+// ---------- M7B: floating render origin (directive §7 "technology that must follow the size") ----------
+// The map grows 100× (SIDE ≈ 1 351 km; corner ≈ 780 km from centre) and float32 GPU
+// math jitters/shimmers at that scale. Gameplay/netcode/HUD coordinates stay ABSOLUTE
+// float64 JS numbers (identical to the server — aim math, layerAt, inSanctuary, HUD
+// readouts all untouched). Everything handed to Babylon is rebased: render = absolute
+// − origin. originRoot carries −origin as a parent TransformNode, so ships/tags/
+// shots/tentacles keep absolute float64 CPU state while their world matrices compose
+// to small render-space values before the float32 GPU upload. The origin snaps to
+// multiples of the FFT tile LCM so tileable ocean displacement stays phase-continuous
+// across a rebase. At current scale the origin never moves (max |coord| ≈ 7.8 km is
+// far below the rebase threshold) → the rendered look is byte-identical (D-M7-4).
+let ORIGIN_TILE = 4250; // LCM(250, 17, 5) — FFT cascade lengthScales; refined by fftSea.tileSize below
+const ORIGIN_REBASE = 20000; // rebase beyond this: float32 spacing at 20 km is < 4 mm
+const renderOrigin = { x: 0, z: 0 };
+const seaCamAbs = new BABYLON.Vector3(); // M7B: scratch for sea.js uCam (absolute camera space)
+const originRoot = new BABYLON.TransformNode('m7bOriginRoot', scene);
+window.__m7bOrigin = renderOrigin; // probe/debug hook (cdp-m7b.mjs reads it)
+function rebaseOrigin(ax, az) {
+  const nx = Math.round(ax / ORIGIN_TILE) * ORIGIN_TILE;
+  const nz = Math.round(az / ORIGIN_TILE) * ORIGIN_TILE;
+  if (nx === renderOrigin.x && nz === renderOrigin.z) return;
+  renderOrigin.x = nx; renderOrigin.z = nz;
+  originRoot.position.x = -nx; originRoot.position.z = -nz;
+  // thin-instance buffers (rocks/foam) store render-space matrices — rebuild now
+  if (typeof world !== 'undefined' && world && world.rebase) world.rebase();
+  console.log(`[M7B] render origin rebased to (${nx}, ${nz}) — GPU coords stay within ±${ORIGIN_REBASE} m of the origin (float32-exact precision).`);
+}
+
 const sea = createSea(scene, ISLANDS);
-const world = buildWorld(scene);
-const ships = new ShipNet(scene);
-const shots = new Shots(scene);
+const world = buildWorld(scene, { originRoot, origin: renderOrigin });
+const ships = new ShipNet(scene, originRoot, renderOrigin);
+const shots = new Shots(scene, originRoot);
 const weather = createWeather(scene);
 
 // ---------- FFT ocean (WebGPU compute) — Popov72 OceanDemo ----------
@@ -132,7 +160,22 @@ if (engine.getCaps().supportComputeShaders) {
     fftSea = null;
   }
 }
-const waveY = (x, z, t, wB, amp) => (fftSea ? fftSea.heightAt(x, z) : seaWaveY(x, z, t, wB, amp));
+// M7B: snap the render origin to the FFT cascade's tile LCM so tileable wave
+// displacement is phase-continuous across rebases (fftsea.js exposes tileSize).
+if (fftSea && fftSea.tileSize) {
+  ORIGIN_TILE = fftSea.tileSize;
+  console.log(`[M7B] FFT tile LCM = ${ORIGIN_TILE} m — render origin snaps to it.`);
+}
+const waveY = (x, z, t, wB, amp) => {
+  // M7B: callers pass ABSOLUTE coords (buoyancy, ships.update waveFn, wake).
+  // The Gerstner GPU sea anchors its wave pattern to absolute world positions
+  // (sea.js is world-anchored by design — waves must NOT swim with the camera),
+  // so the CPU sample must use the same absolute coords to stay in phase.
+  // The FFT path tiles internally (buoyancy wraps texel coords per cascade
+  // lengthScale), so absolute coords are exact there too — no rebase needed
+  // on either branch at any map scale (directive §7).
+  return fftSea ? fftSea.heightAt(x, z) : seaWaveY(x, z, t, wB, amp);
+};
 document.title = 'TD vC · ' + (fftSea ? 'FFT ocean' : 'Gerstner sea');
 
 // ---------- UI: faction select ----------
@@ -693,6 +736,7 @@ function updateEliteTags(sList) {
         mat.useAlphaFromDiffuseTexture = true; mat.disableLighting = true;
         mat.backFaceCulling = false; mat.needAlphaBlending = () => true;
         plane.material = mat;
+        plane.parent = originRoot; // M7B: parented → absolute local position, float32-exact world matrix
         drawTagText(dt, s.en, ELITE_GOLD);
         eliteTags.set(s.i, { mesh: plane, mat, dt });
       }
@@ -706,13 +750,17 @@ function updateEliteTags(sList) {
   }
 }
 function updateEliteTagPositions(camPos) {
+  // M7B: camPos is RENDER-space (camera.position is rebased); ship.g.position is
+  // absolute. Tag meshes are parented to originRoot, so their .position stays
+  // absolute — only the facing/distance math rebases (directive §7).
   for (const [id, t] of eliteTags) {
     const ship = ships.map.get(id);
     if (!ship) continue;
     const p = ship.g.position;
     t.mesh.position.set(p.x, 17, p.z);
-    t.mesh.rotation.y = Math.atan2(camPos.x - p.x, camPos.z - p.z);
-    t.mat.alpha = Math.max(0, Math.min(1, 1.3 - BABYLON.Vector3.Distance(p, camPos) / 700));
+    const rx = p.x - renderOrigin.x, rz = p.z - renderOrigin.z;
+    t.mesh.rotation.y = Math.atan2(camPos.x - rx, camPos.z - rz);
+    t.mat.alpha = Math.max(0, Math.min(1, 1.3 - Math.hypot(camPos.x - rx, camPos.z - rz) / 700));
   }
 }
 
@@ -756,8 +804,9 @@ startBtn.onclick = async () => {
     await Promise.all([preloadSloop(scene), preloadAllModels(scene)]);
     myShip = buildSloop(scene, selFaction); // vC arg order: (scene, factionId)
     myShip.userData = {}; // TransformNode clone root has no userData — snap loop writes .sp into it
+    myShip.parent = originRoot; // M7B: physics state stays absolute float64; world matrix rebases for the GPU
     if (fftSea) fftSea.depthRenderer.getDepthMap().renderList.push(...myShip.getChildMeshes(false));
-    myWake = createWake(scene); // vC wake takes no wave fn — update() supplies it
+    myWake = createWake(scene, renderOrigin); // M7B: wake vertices are built render-space (absolute − origin)
   }
   xh.style.left = '-100px'; xh.style.top = '-100px';
   xh.style.display = 'block';
@@ -779,7 +828,8 @@ function onMsg(m) {
     snapPx = m.px + FAR_OFF.x; snapPz = m.pz + FAR_OFF.z; haveSnap = true; // ?far debug offset (0 in normal play)
     // first authoritative fix: place the hull at its spawn directly. Lerping from the
     // origin would drag a fog-of-war corridor across the whole chart and glide the camera.
-    if (myShip && !spawned) { myShip.position.x = m.px; myShip.position.z = m.pz; spawned = true; }
+    // (snapPx/snapPz carry the ?far debug offset — 0 in normal play.)
+    if (myShip && !spawned) { myShip.position.x = snapPx; myShip.position.z = snapPz; spawned = true; }
     // reconcile own heading + speed with the authority (wrapped delta, Deep QC)
     if (myShip && typeof m.h === 'number') {
       let dh = m.h - myShip.rotation.y;
@@ -865,6 +915,7 @@ async function deepCalls(x, z, r) {
         if (m.refreshBoundingInfo) { try { m.refreshBoundingInfo(); } catch (_) {} }
       }
       root.computeWorldMatrix(true);
+      root.parent = originRoot; // M7B: absolute float64 position, float32-exact world matrix
       deepTentacles.push({ root, born: performance.now(), dur: 2000 + Math.random() * 700, phase: Math.random() * 6.28, target, y0 });
     } catch (_) { /* model unavailable — the surge splashes still carry the effect */ }
   }
@@ -1045,6 +1096,10 @@ function loop() {
     myShip.position.z += (snapPz - myShip.position.z) * 0.12;
   }
   const px = myShip ? myShip.position.x : FAR_OFF.x, pz = myShip ? myShip.position.z : FAR_OFF.z; // ?far debug offset
+  // M7B floating render origin: rebase when the ship drifts too far from the origin
+  // (no-op at current scale — the threshold is never crossed on the old 15.6 km map).
+  if (Math.abs(px - renderOrigin.x) > ORIGIN_REBASE || Math.abs(pz - renderOrigin.z) > ORIGIN_REBASE) rebaseOrigin(px, pz);
+  const rx = px - renderOrigin.x, rz = pz - renderOrigin.z; // render-space (ocean, weather, camera)
   if (myShip && mapUI && spawned) mapUI.revealAt(px, pz); // fog unlocks as you sail — also while the chart is closed; wait for the first authoritative fix so the origin never gets charted
 
   // buoyancy: 5 wave samples → heave/pitch/roll on damped springs
@@ -1077,10 +1132,19 @@ function loop() {
   }
 
   if (fftSea) fftSea.update();
-  else sea.update(t, px, pz, camera.position, weatherNow);
-  weather.update(t, px, pz);
+  else {
+    // M7B: sea.js anchors its Gerstner pattern to the mesh's world-space position
+    // and mixes uPlayer/uCam against fragment world coords — everything it receives
+    // must be in the SAME (absolute) space so waves stay world-anchored ("independent
+    // like before"), never swimming with the camera. The sea mesh is NOT parented to
+    // originRoot; the render origin only rebases the nodes under it. uCam is rebuilt
+    // absolute from the render-space camera each frame.
+    seaCamAbs.set(camera.position.x + renderOrigin.x, camera.position.y, camera.position.z + renderOrigin.z);
+    sea.update(t, px, pz, seaCamAbs, weatherNow);
+  }
+  weather.update(t, px, pz); // M7B: absolute — cloud fbm pattern + uPlayer stay world-anchored
   tGlobal = t;
-  ships.update(now, (x, z) => waveY(x, z, t, windVec(weatherNow.wd), weatherNow.amp), camera.position, weatherNow.vis);
+  ships.update(now, (x, z) => waveY(x, z, t, windVec(weatherNow.wd), weatherNow.amp), camera.position, weatherNow.vis, renderOrigin);
   if (eliteTags.size) updateEliteTagPositions(camera.position); // our own elite tags ride the same yaw-billboard
   if (myShip && myWake) {
     myWake.push(px, pz, myShip.rotation.y, myShip.userData.sp || 0, now);
@@ -1112,11 +1176,11 @@ function loop() {
   const oZ = ORBIT_R * Math.cos(oE) * Math.cos(oA);
   const oY = ORBIT_R * Math.sin(oE);
   camera.position.set(
-    px + oX + loop.lead.x + (Math.random() - 0.5) * sh,
+    rx + oX + loop.lead.x + (Math.random() - 0.5) * sh, // M7B: render-space camera — small float32 values even at 780 km
     oY,
-    pz + oZ + loop.lead.z + (Math.random() - 0.5) * sh
+    rz + oZ + loop.lead.z + (Math.random() - 0.5) * sh
   );
-  camera.setTarget(new BABYLON.Vector3(px + loop.lead.x * 0.5, 0, pz + loop.lead.z * 0.5));
+  camera.setTarget(new BABYLON.Vector3(rx + loop.lead.x * 0.5, 0, rz + loop.lead.z * 0.5));
 
   // HUD — depth-layer badge + zone line (triangular bands, same layer each side)
   if (myShip) {
@@ -1188,10 +1252,12 @@ if (location.search.includes('devui')) {
     // M6: fake supply/demand feed while docked at island 0 (goods 0-3, the
     // Shallows tier). Stock 82/121 → ▲/▼ arrows vs the static baseline; 100 → —.
     if (dk === 0) onMsg({ t: 'ev', e: { k: 'prices', p: [[0, 11, 13, 82], [1, 14, 16, 100], [2, 8, 9, 121], [3, 19, 22, 100]] } });
-    // repeating sanctuary excursion: home island 0 sits at (0,-7380); SAFE_R = 900
+    // repeating sanctuary excursion: home island 0 — registry-driven position
+    // (M7 100× map puts Crownhold at (0,-738000)); SAFE_R = 900
     const t2 = tick % 200;
     const inSanc = t2 >= 5 && t2 < 95; // first window opens ~1 s after load
-    const px = inSanc ? 0 : 300, pz = inSanc ? -7380 : -6200;
+    const homeIsl = ISLANDS[0] || { x: 0, z: -738000 };
+    const px = inSanc ? homeIsl.x : homeIsl.x + 300, pz = inSanc ? homeIsl.z : homeIsl.z + 1180;
     if (inSanc !== prevSanct) { prevSanct = inSanc; devNote(inSanc ? 'SANCTUARY enter' : 'sanctuary exit'); }
     if (zcEl.style.opacity === '1') { // record whichever title card is on screen
       const t = zcEl.querySelector('.t').textContent;

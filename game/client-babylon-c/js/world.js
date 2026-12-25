@@ -18,7 +18,14 @@
 import { MAP, ISLANDS, VERTS, rocks } from '/shared/world.js';
 import { spawnAsset, assetBounds, loadIslandGLB } from './models.js';
 
-export function buildWorld(scene) {
+export function buildWorld(scene, opts = {}) {
+  // M7B (directive §7): floating render origin. Island roots are parented to
+  // originRoot (absolute float64 .position, float32-exact world matrices); rock/
+  // foam thin-instance matrices are built in render space (absolute − origin)
+  // because instance matrices live in float32 GPU buffers. origin is main.js's
+  // live {x,z} object (mutated in place on rebase); rebase() rebuilds the buffers.
+  const originRoot = opts.originRoot || null;
+  const origin = opts.origin || { x: 0, z: 0 };
   // --- starter islands: rock cone + green top + sand ring (flat-shaded) ---
   const rockMat = new BABYLON.StandardMaterial('islRock', scene);
   rockMat.diffuseColor = BABYLON.Color3.FromHexString('#8a8f94');
@@ -35,8 +42,11 @@ export function buildWorld(scene) {
   // per-frame loop): LOD0 < 500 m, LOD1 < 1500 m, LOD2 beyond.
   const bakedIslands = []; // { lods: Mesh[], x, z }
   function updateIslandLODs(camPos) {
+    // M7B: camPos arrives render-space (camera.position is rebased) — compare
+    // against the ABSOLUTE island registry coords by adding the origin back.
+    const ax = camPos.x + origin.x, az = camPos.z + origin.z;
     for (const b of bakedIslands) {
-      const d = Math.hypot(camPos.x - b.x, camPos.z - b.z);
+      const d = Math.hypot(ax - b.x, az - b.z);
       const want = d < 500 ? 0 : d < 1500 ? 1 : 2;
       for (let i = 0; i < b.lods.length; i++) {
         const m = b.lods[i];
@@ -53,6 +63,7 @@ export function buildWorld(scene) {
     if (!res) return; // no baked asset — keep the cone placeholder
     try {
       const root = new BABYLON.TransformNode(`islBaked_${idx}`, scene);
+      if (originRoot) root.parent = originRoot; // M7B: absolute .position under the render origin
       const lods = [];
       for (const n of ['LOD0', 'LOD1', 'LOD2']) {
         const m = res.meshes.find((mm) => mm.name === n)
@@ -106,8 +117,9 @@ export function buildWorld(scene) {
     .catch(() => { /* not baked yet — fallback path is the default */ });
 
   ISLANDS.forEach((isl, idx) => {
-    if (idx === 0) { buildHomePort(scene, isl); return; } // M1: proper home port — never replaced
+    if (idx === 0) { buildHomePort(scene, isl, originRoot); return; } // M1: proper home port — never replaced
     const g = buildConeIsland(scene, isl, rockMat, grassMat, sandMat);
+    if (originRoot) g.parent = originRoot; // M7B
     tryBakedIsland(idx, isl, g); // fire-and-forget; cone shows until/unless the GLB loads
   });
 
@@ -142,16 +154,22 @@ export function buildWorld(scene) {
 
   const mRock = BABYLON.Matrix.Identity();
   const mFoam = BABYLON.Matrix.Identity();
+  let lastRockP = { px: 0, pz: 0 }; // M7B: remember the stream centre for rebase()
   function streamRocks(px, pz) {
+    // M7B: px/pz are ABSOLUTE (main.js passes the ship's absolute position);
+    // instance matrices are built in RENDER space because thin-instance buffers
+    // are float32 GPU data — absolute coords at 780 km would quantise to ~6 cm.
+    lastRockP.px = px; lastRockP.pz = pz;
+    const ox = origin.x, oz = origin.z;
     const lim = 700; // render radius ~3 chunks
     let n = 0;
     for (const r of R) {
       if (Math.abs(r.x - px) > lim || Math.abs(r.z - pz) > lim) continue;
       BABYLON.Matrix.ScalingToRef(r.r, r.r, r.r, mRock);
-      mRock.setTranslationFromFloats(r.x, 0, r.z);
+      mRock.setTranslationFromFloats(r.x - ox, 0, r.z - oz);
       rockBuf.set(mRock.asArray(), n * 16);
       BABYLON.Matrix.ScalingToRef(r.r * 0.9, 1, r.r * 0.9, mFoam);
-      mFoam.setTranslationFromFloats(r.x, 0.3, r.z);
+      mFoam.setTranslationFromFloats(r.x - ox, 0.3, r.z - oz);
       foamBuf.set(mFoam.asArray(), n * 16);
       n++;
     }
@@ -167,6 +185,10 @@ export function buildWorld(scene) {
       if (cam) updateIslandLODs(cam.position);
     }
   }
+  // M7B: main.js calls this right after a render-origin rebase — the rock/foam
+  // thin-instance buffers hold render-space matrices, so they must be rebuilt
+  // against the new origin immediately (next 500 ms cadence would pop them).
+  function rebase() { streamRocks(lastRockP.px, lastRockP.pz); }
 
   // --- rounded-triangle border (like the drawing): arcs at corners + straight edges ---
   const pts = [];
@@ -220,20 +242,23 @@ export function buildWorld(scene) {
     scene.onBeforeRenderObservable.add(() => {
       const cam = scene.activeCamera;
       if (!cam) return;
+      // M7B: the camera lives in render space — subtract the origin from the
+      // absolute island coords so the vantage still frames the island.
+      const ox = origin.x, oz = origin.z;
       if (portMode) {
         const h = ISLANDS[portIdx];
         const d = Math.max(220, h.r * 2.6); // frame the whole island
-        cam.position.set(h.x - d, d * 0.5, h.z - d);
-        cam.setTarget(new BABYLON.Vector3(h.x, 8, h.z));
+        cam.position.set(h.x - d - ox, d * 0.5, h.z - d - oz);
+        cam.setTarget(new BABYLON.Vector3(h.x - ox, 8, h.z - oz));
       } else {
         const h = ISLANDS[0];
-        cam.position.set(h.x - 165, 58, h.z - 185);
-        cam.setTarget(new BABYLON.Vector3(h.x + 10, 6, h.z + 10));
+        cam.position.set(h.x - 165 - ox, 58, h.z - 185 - oz);
+        cam.setTarget(new BABYLON.Vector3(h.x + 10 - ox, 6, h.z + 10 - oz));
       }
     });
   }
 
-  return { streamRocks };
+  return { streamRocks, rebase };
 }
 
 const sub = (a, b) => ({ x: a.x - b.x, z: a.z - b.z });
@@ -347,9 +372,10 @@ function buildConeIsland(scene, isl, rockMat, grassMat, sandMat) {
   return g;
 }
 
-function buildHomePort(scene, isl) {
+function buildHomePort(scene, isl, originRoot) {
   const g = new BABYLON.TransformNode('homePort', scene);
   g.position.set(isl.x, 0, isl.z);
+  if (originRoot) g.parent = originRoot; // M7B: absolute .position under the render origin
   const rnd = makeRnd(987654321);
 
   // --- terrain ring: lathe + jitter + SMOOTH normals + height-banded vertex colors ---
