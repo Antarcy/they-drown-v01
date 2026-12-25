@@ -78,6 +78,17 @@ Status legend: ⏳ pending · 🔄 in progress · ✅ pass · ❌ fail · 🚫 b
   to every faction (corner bands 1–8 + centre bands 9–14 samples); T3 spawn points at own
   tip corner weight ≈0.94 (if world.js exports a spawn fn); T4 live server enforcement via
   `POST /api/debug/move` (needs `--url` + `--token`, waits for WS-M7A hook).
+- **2026-12-25 15:22 ✅ 129/129 pass, 0 fail, 0 skip** (unit mode, real `world.js`;
+  output `.dev/m7-safe-test-output.txt`). T1 all 3×3 faction pairs: enemy tips blocked
+  (deep + just-inside-line ±1e-7), own tips open, just-outside passable. T2 90 band
+  points across layers 1–14 all open to all factions. T3 all 3 spawns inside own tip at
+  corner weight 0.940, never in an enemy tip. T4 live probes pending server gate.
+- Harness fixes during first real run (NOT world.js bugs): (a) the test originally used
+  the directive's §2 corner vectors verbatim, but world.js ships CORNERS z-flipped onto
+  game axes — tip points fell OUTSIDE the module triangle (zoneAt null), making T1
+  enemy-tip checks fail and T2 vacuous; the test now adopts `W.CORNERS`/`W.SIDE` after
+  import. (b) T3 assumed `spawnPoint` returns `[x,z]`; world.js returns `{x,z}` — now
+  accepts both. world.js primitives themselves behaved per directive in every case.
 
 ## 1c. Fleet harness additions
 

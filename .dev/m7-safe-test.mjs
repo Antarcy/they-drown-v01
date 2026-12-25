@@ -33,8 +33,13 @@ function note(msg) { console.log('  note:', msg); }
 // ---------- reference geometry (docs/new-map.md §2–3) ----------
 const OLD_SIDE = 13510;                     // m (old map side, world.js MAP old scale)
 const SIDE = OLD_SIDE * 100;                // ≈ 1,351,000 m new side
-const R = SIDE / Math.sqrt(3);              // corner distance from centre
-const CORNERS = [[0, 1], [-Math.sqrt(3) / 2, -0.5], [Math.sqrt(3) / 2, -0.5]]; // unit dirs
+let R = SIDE / Math.sqrt(3);                // corner distance from centre
+// Directive §2 unit dirs. NOTE: world.js ships CORNERS z-FLIPPED onto game axes
+// ("rotate the input, not the rules" — §3 note). After importing world.js we
+// REPLACE these with the module's own CORNERS/SIDE so tip points land where the
+// game actually puts them (first run used directive vectors verbatim → tips fell
+// outside the module triangle → zoneAt null → false greens/reds; fixed 15:20).
+let CORNERS = [[0, 1], [-Math.sqrt(3) / 2, -0.5], [Math.sqrt(3) / 2, -0.5]];
 const TIP_W = 20 / 24;                      // layer-0 threshold (corner weight ≥ 20/24)
 
 function weights(x, z) {
@@ -59,6 +64,10 @@ function justOutsideTip(c, eps) {
 
 // ---------- load world.js primitives ----------
 const W = await import(pathToFileURL(WORLD).href);
+// Adopt the module's own geometry (z-flipped game axes) — see note above.
+if (Array.isArray(W.CORNERS)) CORNERS = W.CORNERS;
+if (typeof W.SIDE === 'number') R = W.SIDE / Math.sqrt(3);
+note(`geometry: CORNERS=${CORNERS.map((c) => c.map((v) => +v.toFixed(4)).join(',')).join(' | ')} R=${R.toFixed(1)}`);
 const BLOCK_FNS = ['safeZoneBlock', 'safeBlock', 'enemyTipBlock', 'zoneBlock'];
 const SAFE_FNS = ['inSafeZone', 'isSafeZone', 'inEnemyTip'];
 let blockFn = null, safeFn = null, zoneAt = null;
@@ -153,12 +162,13 @@ for (let f = 0; f < 3; f++) {
   if (typeof spawnFn === 'function') {
     for (let f = 0; f < 3; f++) {
       const p = spawnFn(f);
-      const ws = weights(p[0], p[1]);
+      const [px, pz] = Array.isArray(p) ? p : [p.x, p.z]; // world.js returns {x,z}; accept both
+      const ws = weights(px, pz);
       const dom = ws.indexOf(Math.max(...ws));
       ok(dom === f, `T3 spawn f=${f} inside own tip`);
       ok(Math.abs(ws[f] - 0.94) < 0.02, `T3 spawn f=${f} corner weight ≈0.94 (got ${ws[f].toFixed(3)})`);
       for (let g = 0; g < 3; g++) if (g !== f) {
-        const wg = weights(p[0], p[1]);
+        const wg = weights(px, pz);
         ok(wg[g] < TIP_W, `T3 spawn f=${f} not in enemy tip g=${g}`);
       }
     }
