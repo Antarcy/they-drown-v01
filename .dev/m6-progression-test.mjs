@@ -87,10 +87,12 @@ async function post(path, body, cookie) {
 }
 // POST with 429 backoff: auth routes are rate-limited per-IP (10 req / 60 s)
 // and every bot shares localhost, so a burst of reconnects can trip the limit.
-async function postRetry(path, body, cookie, tries = 4) {
+// The window is 60 s, so a short backoff cannot ride it out — wait long enough
+// for the sliding window to drain before giving up.
+async function postRetry(path, body, cookie, tries = 9) {
   let r = await post(path, body, cookie);
   for (let i = 1; i < tries && r.status === 429; i++) {
-    await sleep(3000 * i);
+    await sleep(Math.min(4000 * i, 15000));
     r = await post(path, body, cookie);
   }
   return r;
