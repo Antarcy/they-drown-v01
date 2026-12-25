@@ -431,6 +431,7 @@ async function api(req, res, u) {
     if (typeof b.dock === 'number' && ISLANDS[b.dock]) { const isl = ISLANDS[b.dock]; x = isl.x; z = isl.z + isl.r + 80; }
     if (!isFinite(x) || !isFinite(z)) { res.writeHead(400); return res.end(JSON.stringify({ ok: false, err: 'x/z (or dock idx) required' })); }
     if (!inTriangle(x, z, 0) || !zoneAt(x, z)) { res.writeHead(400); return res.end(JSON.stringify({ ok: false, err: 'target outside the world' })); }
+    if (typeof b.h === 'number' && isFinite(b.h)) pl.h = b.h; // optional heading (test aiming)
     pl.x = x; pl.z = z; pl.sp = 0; pl.vx = 0; pl.vz = 0; pl.dk = -1; pl.lastDk = -1;
     save(pl);
     return res.end(JSON.stringify({ ok: true, x, z, layer: layerAt(x, z) }));
