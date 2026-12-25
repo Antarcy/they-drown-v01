@@ -1,46 +1,270 @@
-// They Drown — chart map (M key): a 2D canvas chart of the triangular sea.
-// Zoom (wheel / +− / dbl-click, 75 % .. 1200 %), drag pan, fog of war that
-// unlocks as the ship sails (persisted in localStorage) and a "Reveal all"
-// checkbox that lifts the fog entirely. Pure canvas 2D — no Babylon dependency.
-// The world model comes from /shared/world.js so the chart always matches the
-// simulation bounds (same triangle, islands and rock scatter as the 3D world).
-import { MAP, FACTIONS, ISLANDS, VERTS, LAYERS, GOODS, buyPrice, REEF, reefOpenings, rocks } from '/shared/world.js';
+// They Drown — chart map (M key): a 2D canvas chart of the M7 triangular sea.
+// ============================================================
+// M7 (docs/new-map.md): the world is a 1,351 km equilateral triangle split
+// into 15 corner-weight layers — safe tip (0) + 8 parallel bands per corner
+// (1–8) + 6 nested center zones (9–14). Every border line here is computed
+// from the SAME half-plane math as zoneAt(), so the chart is exact: lines are
+// perfectly straight, parallel and evenly spaced (directive §3). Zone colors
+// come from LAYERS[i].color; layer-0 tips get the green safe-line accent.
+// Zoom spans the whole world (fit) → nearby islands (ZOOM_MAX 6000×).
+// Fog of war is bit-packed (the 100× map would not fit byte-per-cell in
+// localStorage) at CELL = 1600 m.
+//
+// The world model comes from /shared/world.js. While shared/world.js is still
+// the V.01 version (no M7 exports), a small LOCAL FALLBACK SHIM below mirrors
+// the drafted constants (MAP_SCALE/SIDE/CORNERS/zoneAt/15 LAYERS) so the chart
+// already draws the new map; islands are scaled ×MAP_SCALE and their zones
+// recomputed. The shim is removed once WS-M7A lands the new world.js —
+// HAS_M7 flips automatically, nothing else to change.
+// ============================================================
+import * as W from '/shared/world.js';
 
-const CELL = 160;                      // fog-of-war cell size (m)
-const REVEAL_R = 650;                  // chart unlocked this far around the ship (m)
-const ZOOM_MIN = 0.75;                 // "unzoom" floor — 75 %
-const ZOOM_MAX = 12;                   // very close
+// ---------- M7 constants: shared module when present, shim otherwise ----------
+const HAS_M7 = typeof W.zoneAt === 'function' && Array.isArray(W.LAYERS) &&
+  W.LAYERS.length === 15 && W.LAYERS[0] && W.LAYERS[0].min === undefined;
+
+const MAP_SCALE = 100;
+const SIDE = (HAS_M7 && Number.isFinite(W.SIDE)) ? W.SIDE : 7800 * Math.sqrt(3) * MAP_SCALE;
+const R = SIDE / Math.sqrt(3); // center→corner (780,000 m at MAP_SCALE 100)
+
+// Game axes (z− = north): 0 Crown (top), 1 Company (bottom-left), 2 Choir (bottom-right).
+const CORNERS = (HAS_M7 && Array.isArray(W.CORNERS) && W.CORNERS.length === 3)
+  ? W.CORNERS : [[0, -1], [-Math.sqrt(3) / 2, 0.5], [Math.sqrt(3) / 2, 0.5]];
+
+// The one zone function — docs/new-map.md §3 (shim copy; shared wins when present).
+function zoneAtShim(x, z) {
+  const w = CORNERS.map(([cx, cz]) => (1 + 2 * (x * cx + z * cz) / R) / 3);
+  if (w.some((v) => v < 0)) return null; // outside the world
+  const max = Math.max(...w);
+  const corner = w.indexOf(max);
+  if (max >= 20 / 24) return { layer: 0, corner };
+  if (max > 0.5) {
+    const layer = Math.min(8, Math.max(1, 20 - Math.floor(max * 24)));
+    return { layer, corner };
+  }
+  const layer = Math.min(14, Math.max(9, 26 - Math.floor(max * 36)));
+  return { layer, corner: null }; // center
+}
+const zoneAt = HAS_M7 ? W.zoneAt : zoneAtShim;
+
+// Point on the corner→center line at corner weight w: p = corner·R·(3w−1)/2.
+function pointAtWeight(corner, w) {
+  const s = (3 * w - 1) / 2;
+  return { x: CORNERS[corner][0] * R * s, z: CORNERS[corner][1] * R * s };
+}
+
+// 15 layers with the directive names/colors (shim copy; shared wins when present).
+function shimLayers() {
+  const maxLv = 50;
+  const rec = (L) => Math.max(1, Math.min(maxLv, Math.round(1 + (maxLv - 1) * L / 14)));
+  const defs = [
+    ['The Shallows', '#3fb950', 'Safe water at each faction tip — no PvP, light harbor trade.', true, 'light cargo, maps, repairs'],
+    ['Patrol Waters', '#2f81f7', 'Faction patrols keep the lanes open, but corsairs probe the edges.', false, 'patrol charts, supplies, Rum'],
+    ['Merchant Run', '#39c5cf', 'Busy convoy routes — decent goods and steady risk.', false, 'timber, Canvas, Rum'],
+    ['Trade Winds', '#d29922', 'Windy lanes where prices move fast and sharks orbit.', false, 'Fine Canvas, coffee, Iron'],
+    ['Corsair Reach', '#db6d28', 'Pirate waters. Convoy runs pay better than hauling coal.', false, 'Iron, weapon crates, Dark Rum'],
+    ['Storm Belt', '#e3b341', 'Rolling storms and broken formations. Heavy weather, heavier loot.', false, 'Storm glass, charts, spice'],
+    ['Broken Reefs', '#f0883e', 'Shoals everywhere; only seasoned captains thread the gaps.', false, 'Reef maps, Ancient coins'],
+    ['The Frontier', '#da3633', 'Beyond the last safe harbor. Rumors of wrecks carry rare cargo.', false, 'Relics, Dark Rum, weapon crates'],
+    ['Last Harbor', '#f778ba', 'The final outrider stations before the black water. Last chances to resupply.', false, 'Everything, if you can carry it'],
+    ['Contested Sea', '#bc4c99', 'No flag claims this water. Everyone sails it armed.', false, 'Military caches, Ancient coins'],
+    ['Wreck Fields', '#ff9ced', 'A graveyard of grand ships. Salvage is rich and the dead are not done.', false, 'Relics, salvage, weapon crates'],
+    ['Ghost Waters', '#d31245', 'Fog rolls without wind. Instruments lie here; so do captains.', false, 'Storm glass, relics'],
+    ['The Black Fog', '#6e40c9', 'The fog eats light and sound. Only the desperate come this deep.', false, 'Ancient coins, cursed cargo'],
+    ['The Abyss', '#8b949e', 'The water goes still and black. Charts stop being updated here.', false, 'Relics of the deep'],
+    ['The Drowned Eye', '#f85149', 'The center of everything. The map ends in sound only.', false, 'The Drowned Crown (rumored)'],
+  ];
+  return defs.map((d, i) => {
+    const r = rec(i);
+    return {
+      id: i, key: d[0].toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, ''),
+      name: d[0], color: d[1], desc: d[2], safe: d[3],
+      pveLv: [r, Math.min(maxLv, r + 3)], loot: Math.round((1 + 0.25 * i) * 100) / 100,
+    };
+  });
+}
+const LAYERS = HAS_M7 ? W.LAYERS : shimLayers();
+
+// Chart triangle vertices — always derived from CORNERS·R so chart and zone
+// math can never disagree (matches shared VERTS when the new world.js lands).
+const VERTS = CORNERS.map(([cx, cz]) => ({ x: cx * R, z: cz * R }));
+
+// Islands: normalized chart entries. On the V.01 world.js the coordinates are
+// old-scale → multiply by MAP_SCALE and recompute the layer from zoneAt; on the
+// M7 world.js they are already ×100 with .zone 0–14.
+const ISL_SCALE = HAS_M7 ? 1 : MAP_SCALE;
+const ISLANDS = (W.ISLANDS || []).map((p) => {
+  const x = p.x * ISL_SCALE, z = p.z * ISL_SCALE;
+  let zone = Number.isInteger(p.zone) && p.zone >= 0 && p.zone <= 14 ? p.zone : -1;
+  if (!HAS_M7 || zone < 0) { const zn = zoneAt(x, z); zone = zn ? zn.layer : 0; }
+  return { x, z, r: p.r, faction: p.faction, name: p.name, zone, goods: Array.isArray(p.goods) ? p.goods : [] };
+});
+
+// Deterministic rock scatter — same list the 3D world streams (old-scale list
+// is ×MAP_SCALE'd on the V.01 module so relative places survive).
+const ROCKS = (() => {
+  try { return (typeof W.rocks === 'function' ? W.rocks() : []).map((r) => ({ x: r.x * ISL_SCALE, z: r.z * ISL_SCALE })); }
+  catch (_) { return []; }
+})();
+
+// ---------- exact zone polygons (half-plane clipping — directive §3) ----------
+// w_c(p) = 1/3 + ax·x + az·z  with ax = 2·cx/R. Every zone is an intersection
+// of half-planes, so Sutherland–Hodgman clipping of the big triangle yields
+// pixel-exact straight borders that agree with zoneAt() to the metre.
+//   corner c, layer 0 : w_c ≥ 20/24                       (tip triangle)
+//   corner c, layer L : (20−L)/24 ≤ w_c ≤ (21−L)/24       (parallel bands)
+//   center   L (9–13) : T((27−L)/36) minus T((26−L)/36)   (nested rings)
+//   center   14       : T(13/36)                          (core triangle)
+// where T(v) = {all w_c ≤ v} is an inverted triangle (w_c ≤ v ⇔ −w_c ≥ v−1/3).
+const WF = CORNERS.map(([cx, cz]) => ({ ax: 2 * cx / R, az: 2 * cz / R }));
+
+function clipGE(poly, nx, nz, rhs) { // keep the half-plane n·p ≥ rhs
+  const out = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const fa = nx * a.x + nz * a.z - rhs, fb = nx * b.x + nz * b.z - rhs;
+    if (fa >= 0) out.push(a);
+    if ((fa > 0 && fb < 0) || (fa < 0 && fb > 0)) {
+      const t = fa / (fa - fb);
+      out.push({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t });
+    }
+  }
+  return out;
+}
+function wclip(poly, c, v, ge) { // ge: w_c ≥ v, else w_c ≤ v
+  const { ax, az } = WF[c];
+  return ge ? clipGE(poly, ax, az, v - 1 / 3) : clipGE(poly, -ax, -az, 1 / 3 - v);
+}
+function triUp(v) { // T(v): all three weights ≤ v → inverted triangle
+  let p = VERTS.map((p) => ({ x: p.x, z: p.z }));
+  for (let c = 0; c < 3; c++) p = wclip(p, c, v, false);
+  return p;
+}
+
+const REGIONS = (() => {
+  const out = [];
+  const tri = () => VERTS.map((p) => ({ x: p.x, z: p.z }));
+  for (let c = 0; c < 3; c++) {
+    out.push({ layer: 0, corner: c, poly: wclip(tri(), c, 20 / 24, true) });
+    for (let L = 1; L <= 8; L++) {
+      let p = wclip(tri(), c, (20 - L) / 24, true);
+      p = wclip(p, c, (21 - L) / 24, false);
+      out.push({ layer: L, corner: c, poly: p });
+    }
+  }
+  for (let L = 9; L <= 13; L++) {
+    out.push({ layer: L, corner: null, outer: triUp((27 - L) / 36), inner: triUp((26 - L) / 36) });
+  }
+  out.push({ layer: 14, corner: null, poly: triUp(13 / 36) });
+  return out;
+})();
+
+function pointInPoly(poly, x, z) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a.z > z) !== (b.z > z) && x < ((b.x - a.x) * (z - a.z)) / (b.z - a.z) + a.x) inside = !inside;
+  }
+  return inside;
+}
+function inRegion(rg, x, z) {
+  if (rg.outer) return pointInPoly(rg.outer, x, z) && !pointInPoly(rg.inner, x, z);
+  return pointInPoly(rg.poly, x, z);
+}
+
+/**
+ * regionAt(x, z) — the layer the CHART draws at (x,z), or null outside.
+ * Cross-checkable against zoneAt(); exported for tests and the HUD workstream.
+ */
+export function regionAt(x, z) {
+  for (const rg of REGIONS) if (inRegion(rg, x, z)) return rg.layer;
+  return null;
+}
+
+/**
+ * layerInfoAt(x, z) — everything a HUD needs to show "current layer
+ * name + number" (WS-M7B task 5). {layer, corner, name, color, safe, pveLv}
+ * or null when outside the world. Uses the shared zoneAt/LAYERS when present.
+ */
+export function layerInfoAt(x, z) {
+  const zn = zoneAt(x, z);
+  if (!zn) return null;
+  const d = LAYERS[zn.layer] || {};
+  return { layer: zn.layer, corner: zn.corner, name: d.name || '?', color: d.color || '#888', safe: !!d.safe, pveLv: d.pveLv || null };
+}
+
+// Normalized chart constants — exported for the harness/tests (no other consumer).
+export const CHART = { MAP_SCALE, SIDE, R, CORNERS, VERTS, LAYERS, ISLANDS, ROCKS, zoneAt, pointAtWeight, REGIONS, regionAt, HAS_M7 };
+
+// Green safe-line accent: the inland edge of each layer-0 tip (w_c = 20/24).
+const SAFE_LINES = (() => {
+  const lines = [];
+  for (let c = 0; c < 3; c++) {
+    const tip = wclip(VERTS.map((p) => ({ x: p.x, z: p.z })), c, 20 / 24, true);
+    const wOf = (p) => 1 / 3 + WF[c].ax * p.x + WF[c].az * p.z;
+    for (let i = 0; i < tip.length; i++) {
+      const a = tip[i], b = tip[(i + 1) % tip.length];
+      if (Math.abs(wOf(a) - 20 / 24) < 1e-9 && Math.abs(wOf(b) - 20 / 24) < 1e-9) lines.push({ a, b });
+    }
+  }
+  return lines;
+})();
+
+// Label anchor of each region: corner bands on the corner→center axis, center
+// zones on the centroid→bottom-edge-midpoint axis (z = R·(14.5−L)/12).
+function regionLabelPoint(rg) {
+  if (rg.corner != null) {
+    const w = rg.layer === 0 ? 0.90 : (20.5 - rg.layer) / 24;
+    return pointAtWeight(rg.corner, w);
+  }
+  return { x: 0, z: (R * (14.5 - rg.layer)) / 12 };
+}
+
+// ---------- chart constants ----------
+const CELL = 1600;                     // fog-of-war cell size (m) — 100× map needs coarse cells
+const REVEAL_R = 2000;                 // chart unlocked this far around the ship (m)
+const ZOOM_MIN = 0.5;                  // "unzoom" floor
+const ZOOM_MAX = 6000;                 // ≈ island scale (fit ≈ 1e-3 px/m → ≈ 4 px/m here)
 const PAD = 46;                        // fit padding (px)
-const FOG_KEY = 'td_fog_v3'; // v3: origin-frame reveal fixed — earlier dev saves carry bogus blobs
+const FOG_KEY = 'td_fog_v4'; // v4: M7 100× map — bit-packed cells, fresh start by design
 const FOG_COLOR = 'rgba(3,9,16,0.93)';
 
 // chart bounds = triangle + margin (world x → screen right, world z → screen down)
-const MX = MAP.R * 0.8660254;
-const BX0 = -MX - 260, BX1 = MX + 260, BZ0 = -MAP.R - 260, BZ1 = MAP.R * 0.5 + 260;
+const MX = R * 0.8660254;
+const BX0 = -MX - 260, BX1 = MX + 260, BZ0 = -R - 260, BZ1 = R * 0.5 + 260;
 const CX = (BX0 + BX1) / 2, CZ = (BZ0 + BZ1) / 2;
 const COLS = Math.ceil((BX1 - BX0) / CELL), ROWS = Math.ceil((BZ1 - BZ0) / CELL);
 
-const ROCKS = rocks(); // deterministic scatter — same list the 3D world streams
+// Adaptive grid / scale-bar steps (m).
+const STEPS = [100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000];
+
+// Chart view constants — exported for the harness/tests (fit + world→screen).
+export const CHART_VIEW = { BX0, BX1, BZ0, BZ1, CX, CZ, CELL, REVEAL_R, PAD, ZOOM_MIN, ZOOM_MAX, fit: null };
 
 function b64enc(u8) { let s = ''; for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8192)); return btoa(s); }
 function b64dec(str) { const s = atob(str); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; }
 
 /**
- * createMap(els, getState, onToggle)
+ * createMap(els, getState, onToggle, opts)
  *   els      — { ov, cv, revealIn, zoomVal, zin, zout, closeBtn } DOM nodes
  *   getState — () => ({ px, pz, h, faction, ships:[{x,z,f}] }) polled while open
  *   onToggle — (open:boolean) => void (used to hide the crosshair, etc.)
+ *   opts     — { debug:true } → top-down chart view (all zones labeled, no fog,
+ *              no ships/player) used by ?debugmap and the harness.
  */
-export function createMap(els, getState, onToggle) {
+export function createMap(els, getState, onToggle, opts) {
   const { ov, cv, revealIn, zoomVal, zin, zout, closeBtn } = els;
+  const debug = !!(opts && opts.debug);
   const ctx = cv.getContext('2d');
   let W = 0, H = 0, dpr = 1;
   let zoom = 1, panX = 0, panY = 0;
-  let open = false, revealAll = false;
+  let open = false, revealAll = debug;
   let dragging = false, dragX = 0, dragY = 0;
 
   // ---------- fog of war (one bit per cell, persisted) ----------
-  const fog = new Uint8Array(COLS * ROWS);
+  const fog = new Uint8Array(Math.ceil(COLS * ROWS / 8));
+  const fget = (i) => (fog[i >> 3] & (1 << (i & 7))) !== 0;
+  const fset = (i) => { fog[i >> 3] |= 1 << (i & 7); };
   try {
     const s = localStorage.getItem(FOG_KEY);
     if (s) { const d = b64dec(s); if (d.length === fog.length) fog.set(d); } // exact size only — if CELL/bounds ever change, bump FOG_KEY or start fresh
@@ -55,7 +279,7 @@ export function createMap(els, getState, onToggle) {
     fogCtx.fillStyle = FOG_COLOR;
     for (let r = 0; r < ROWS; r++)
       for (let c = 0; c < COLS; c++)
-        if (!fog[r * COLS + c]) fogCtx.fillRect(c, r, 1, 1);
+        if (!fget(r * COLS + c)) fogCtx.fillRect(c, r, 1, 1);
     fogDirty = false;
   }
   function fogFlush() { try { localStorage.setItem(FOG_KEY, b64enc(fog)); } catch (_) {} }
@@ -63,325 +287,342 @@ export function createMap(els, getState, onToggle) {
 
   // unlock every cell within REVEAL_R of (px,pz) — called every frame by the game loop
   function revealAt(px, pz) {
+    if (debug) return;
     const c0 = Math.max(0, Math.floor((px - REVEAL_R - BX0) / CELL));
     const c1 = Math.min(COLS - 1, Math.floor((px + REVEAL_R - BX0) / CELL));
     const r0 = Math.max(0, Math.floor((pz - REVEAL_R - BZ0) / CELL));
     const r1 = Math.min(ROWS - 1, Math.floor((pz + REVEAL_R - BZ0) / CELL));
-    const r2 = REVEAL_R * REVEAL_R;
     let changed = false;
-    for (let r = r0; r <= r1; r++) {
-      const wz = BZ0 + (r + 0.5) * CELL;
+    for (let r = r0; r <= r1; r++)
       for (let c = c0; c <= c1; c++) {
+        const cxw = BX0 + (c + 0.5) * CELL, czw = BZ0 + (r + 0.5) * CELL;
+        if ((cxw - px) * (cxw - px) + (czw - pz) * (czw - pz) > REVEAL_R * REVEAL_R) continue;
         const i = r * COLS + c;
-        if (fog[i]) continue;
-        const wx = BX0 + (c + 0.5) * CELL;
-        if ((wx - px) * (wx - px) + (wz - pz) * (wz - pz) <= r2) { fog[i] = 1; changed = true; }
+        if (!fget(i)) { fset(i); changed = true; }
       }
-    }
     if (changed) { fogDirty = true; fogSave(); }
   }
 
-  // ---------- transforms ----------
-  const fit = () => Math.min((W - PAD * 2) / (BX1 - BX0), (H - PAD * 2) / (BZ1 - BZ0));
-  const sx = (wx) => (wx - CX) * fit() * zoom + W / 2 + panX;
-  const sy = (wz) => (wz - CZ) * fit() * zoom + H / 2 + panY;
-  const wxOf = (mx) => (mx - W / 2 - panX) / (fit() * zoom) + CX;
-  const wzOf = (my) => (my - H / 2 - panY) / (fit() * zoom) + CZ;
+  // ---------- markets panel (built dynamically — index.html untouched) ----------
+  let mktsPanel = null, mktsList = null, mktsSearch = null, mktsBtn = null;
+  function buildMkts() {
+    if (mktsPanel) return;
+    mktsPanel = document.createElement('div');
+    mktsPanel.id = 'mapMkts';
+    mktsPanel.innerHTML =
+      '<div id="mapMktsHead"><b>MARKETS</b>' +
+      '<input id="mapMktsSearch" type="text" placeholder="Search goods… (e.g. Rum)" autocomplete="off">' +
+      '<button id="mapMktsClose" title="Close markets">✕</button></div>' +
+      '<div id="mapMktsList"></div>';
+    ov.appendChild(mktsPanel);
+    mktsList = mktsPanel.querySelector('#mapMktsList');
+    mktsSearch = mktsPanel.querySelector('#mapMktsSearch');
+    mktsPanel.querySelector('#mapMktsClose').onclick = () => mktsPanel.classList.remove('on');
+    mktsSearch.oninput = () => renderMarkets(mktsSearch.value);
+  }
+  function zoneName(iz) { const L = LAYERS[iz]; return L ? L.name : 'Unknown waters'; }
+  function renderMarkets(q) {
+    if (!mktsList) return;
+    q = (q || '').trim().toLowerCase();
+    let html = '';
+    for (const isl of ISLANDS) {
+      const rows = isl.goods.map((gid) => {
+        const g = W.GOODS[gid];
+        if (!g) return '';
+        if (q && !g.name.toLowerCase().includes(q)) return '';
+        return `<div class="mk-row"><span>${g.icon} ${g.name}</span><span class="mk-price">≈ ⛁ ${W.buyPrice(gid, isl)}</span></div>`;
+      }).join('');
+      if (!rows) continue;
+      const fac = W.FACTIONS[isl.faction];
+      html += `<div class="mk-card"><div class="mk-head"><span class="mk-name">${fac.icon} ${isl.name}</span>` +
+        `<span class="mk-zone">${zoneName(isl.zone)}</span></div>${rows}</div>`;
+    }
+    mktsList.innerHTML = html || '<div class="mk-empty">No markets match that search.</div>';
+  }
+  function toggleMkts() {
+    buildMkts();
+    const on = !mktsPanel.classList.contains('on');
+    mktsPanel.classList.toggle('on', on);
+    if (on) { mktsSearch.value = ''; renderMarkets(''); mktsSearch.focus(); }
+  }
 
+  // ---------- sizing / view fit ----------
+  function fit() {
+    const k = Math.min((W - 2 * PAD) / (BX1 - BX0), (H - 2 * PAD) / (BZ1 - BZ0));
+    return Math.max(1e-6, k);
+  }
+  let fitK = 1e-6;
   function resize() {
-    dpr = Math.min(2, window.devicePixelRatio || 1);
+    dpr = window.devicePixelRatio || 1;
     W = ov.clientWidth; H = ov.clientHeight;
-    cv.width = Math.max(1, Math.round(W * dpr)); cv.height = Math.max(1, Math.round(H * dpr));
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    fitK = fit();
   }
   function clampPan() {
-    const lx = (BX1 - BX0) * fit() * zoom / 2 + W / 2, ly = (BZ1 - BZ0) * fit() * zoom / 2 + H / 2;
-    panX = Math.max(-lx, Math.min(lx, panX));
-    panY = Math.max(-ly, Math.min(ly, panY));
+    const k = fitK * zoom;
+    const cx = (BX0 + BX1) / 2, cz = (BZ0 + BZ1) / 2;
+    const limX = ((BX1 - BX0) / 2) * k + W / 2, limY = ((BZ1 - BZ0) / 2) * k + H / 2;
+    const cX = (cx - CX) * k, cY = (cz - CZ) * k; // world-center offset from pan origin
+    panX = Math.max(cX - limX, Math.min(cX + limX, panX));
+    panY = Math.max(cY - limY, Math.min(cY + limY, panY));
   }
-  function setZoom(z, ax, ay) {
-    const nz = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
-    if (ax !== undefined) { // keep the world point under the cursor pinned while zooming
-      const wx = wxOf(ax), wz = wzOf(ay);
-      zoom = nz;
-      panX = ax - W / 2 - (wx - CX) * fit() * zoom;
-      panY = ay - H / 2 - (wz - CZ) * fit() * zoom;
-    } else zoom = nz;
-    clampPan();
-    zoomVal.textContent = Math.round(zoom * 100) + '%';
+  const zoomLabel = () => (zoom >= 10 ? Math.round(zoom) + '×' : Math.round(zoom * 100) + '%');
+  function setZoom(z) {
+    zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
+    if (zoomVal) zoomVal.textContent = zoomLabel();
+    clampPan(); draw();
+  }
+  // zoom keeping the world point under screen (sx,sy) fixed
+  function zoomAt(sx, sy, factor) {
+    const k0 = fitK * zoom;
+    const wx = (sx - W / 2 - panX) / k0 + CX, wz = (sy - H / 2 - panY) / k0 + CZ;
+    const z0 = zoom;
+    zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoom * factor));
+    if (zoom === z0) return;
+    const k1 = fitK * zoom;
+    panX = sx - W / 2 - (wx - CX) * k1;
+    panY = sy - H / 2 - (wz - CZ) * k1;
+    if (zoomVal) zoomVal.textContent = zoomLabel();
+    clampPan(); draw();
   }
 
-  // ---------- drawing ----------
+  // ---------- drawing helpers (world → screen via ctx transform) ----------
   function triPath() {
     ctx.beginPath();
-    ctx.moveTo(sx(VERTS[0].x), sy(VERTS[0].z));
-    ctx.lineTo(sx(VERTS[1].x), sy(VERTS[1].z));
-    ctx.lineTo(sx(VERTS[2].x), sy(VERTS[2].z));
+    ctx.moveTo(VERTS[0].x, VERTS[0].z);
+    ctx.lineTo(VERTS[1].x, VERTS[1].z);
+    ctx.lineTo(VERTS[2].x, VERTS[2].z);
     ctx.closePath();
   }
-  // similar triangle shrunk toward the centroid (0,0) by factor s — the set of
-  // points with triDist >= (1-s)*inradius, i.e. one depth-layer boundary
-  function triPathScaled(s) {
-    ctx.beginPath();
-    ctx.moveTo(sx(VERTS[0].x * s), sy(VERTS[0].z * s));
-    ctx.lineTo(sx(VERTS[1].x * s), sy(VERTS[1].z * s));
-    ctx.lineTo(sx(VERTS[2].x * s), sy(VERTS[2].z * s));
+  function polyPath(poly) {
+    ctx.moveTo(poly[0].x, poly[0].z);
+    for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].z);
     ctx.closePath();
   }
+  function haloText(txt, x, y, font, fill, align) {
+    ctx.font = font; ctx.textAlign = align || 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineJoin = 'round';
+    ctx.strokeText(txt, x, y);
+    ctx.fillStyle = fill; ctx.fillText(txt, x, y);
+  }
+
   function draw() {
-    if (fogDirty) fogRedraw();
-    const st = getState();
-    const k = fit() * zoom; // px per metre
+    if (!W || !H) return;
+    const k = fitK * zoom;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    // uncharted void outside the triangle
-    ctx.fillStyle = '#0a1119';
+    ctx.fillStyle = '#04101a'; // outside-the-world void
     ctx.fillRect(0, 0, W, H);
-    // sea inside the triangle
-    const g = ctx.createLinearGradient(0, sy(BZ0), 0, sy(BZ1));
-    g.addColorStop(0, '#0d2b46'); g.addColorStop(1, '#0a1f33');
+
+    ctx.save();
+    ctx.translate(W / 2 + panX, H / 2 + panY);
+    ctx.scale(k, k);
+
+    // --- ocean inside the triangle (vertical gradient, screen-space anchored) ---
+    const g = ctx.createLinearGradient(0, -R, 0, R * 0.5);
+    g.addColorStop(0, '#0a2740'); g.addColorStop(0.55, '#082033'); g.addColorStop(1, '#061826');
     triPath(); ctx.fillStyle = g; ctx.fill();
-    // faint 1 km grid, clipped to the sea
-    ctx.save(); triPath(); ctx.clip();
-    const step = 1000 * k;
-    if (step > 14) {
-      ctx.strokeStyle = 'rgba(158,203,255,0.07)'; ctx.lineWidth = 1;
+
+    // --- adaptive distance grid (1 km … 500 km), clipped to the triangle ---
+    let step = STEPS[STEPS.length - 1];
+    for (const s of STEPS) { step = s; if (s * k >= 16) break; }
+    ctx.save();
+    triPath(); ctx.clip();
+    ctx.strokeStyle = 'rgba(120,170,220,0.07)';
+    ctx.lineWidth = 1 / k;
+    ctx.beginPath();
+    for (let x = Math.ceil(BX0 / step) * step; x <= BX1; x += step) { ctx.moveTo(x, BZ0); ctx.lineTo(x, BZ1); }
+    for (let z = Math.ceil(BZ0 / step) * step; z <= BZ1; z += step) { ctx.moveTo(BX0, z); ctx.lineTo(BX1, z); }
+    ctx.stroke();
+    ctx.restore();
+
+    // --- the 15 layers: exact fills (LAYERS[i].color) + straight borders ---
+    const fillA = debug ? '55' : '30';
+    for (const rg of REGIONS) {
+      const col = (LAYERS[rg.layer] || {}).color || '#888888';
       ctx.beginPath();
-      for (let x = Math.ceil(BX0 / 1000) * 1000; x <= BX1; x += 1000) { ctx.moveTo(sx(x), sy(BZ0)); ctx.lineTo(sx(x), sy(BZ1)); }
-      for (let z = Math.ceil(BZ0 / 1000) * 1000; z <= BZ1; z += 1000) { ctx.moveTo(sx(BX0), sy(z)); ctx.lineTo(sx(BX1), sy(z)); }
-      ctx.stroke();
+      if (rg.outer) { polyPath(rg.outer); polyPath(rg.inner); }
+      else polyPath(rg.poly);
+      ctx.fillStyle = col + fillA;
+      ctx.fill('evenodd');
+      ctx.strokeStyle = 'rgba(170,200,230,0.20)';
+      ctx.lineWidth = 1.2 / k;
+      if (rg.outer) { ctx.beginPath(); polyPath(rg.outer); ctx.stroke(); ctx.beginPath(); polyPath(rg.inner); ctx.stroke(); }
+      else { ctx.beginPath(); polyPath(rg.poly); ctx.stroke(); }
     }
+
+    // --- coastline ---
+    triPath();
+    ctx.strokeStyle = 'rgba(201,162,39,0.55)';
+    ctx.lineWidth = 2.4 / k;
+    ctx.stroke();
+
+    // --- green safe-line accent at each layer-0 tip (directive §3/§4) ---
+    ctx.save();
+    ctx.strokeStyle = '#3fb950';
+    ctx.shadowColor = '#3fb950';
+    ctx.shadowBlur = 8;
+    ctx.lineWidth = 3 / k;
+    ctx.beginPath();
+    for (const ln of SAFE_LINES) { ctx.moveTo(ln.a.x, ln.a.z); ctx.lineTo(ln.b.x, ln.b.z); }
+    ctx.stroke();
     ctx.restore();
-    // depth-layer bands — painter's algorithm: fill the largest triangle first,
-    // then each inner boundary triangle (scaled toward the centroid) paints over
-    // the centre. With the 4 equal 975 m bands (min 0/975/1950/2925, inradius
-    // 3900) the boundaries sit at s = 0.75 / 0.5 / 0.25, so the visible L0
-    // region is the ring between the coast and s = 0.75.
-    const INR = MAP.R / 2; // inradius — triDist 0 at the border, INR at the centroid
-    ctx.save(); triPath(); ctx.clip();
-    for (let i = 0; i < LAYERS.length; i++) {
-      const s = Math.max(0, (INR - LAYERS[i].min) / INR);
-      triPathScaled(s);
-      ctx.fillStyle = LAYERS[i].color + '26'; // ~0.15 alpha
-      ctx.fill();
+
+    // --- rock scatter (deterministic; only meaningful once zoomed in) ---
+    if (k > 0.05) {
+      ctx.fillStyle = 'rgba(90,100,110,0.8)';
+      for (const r of ROCKS) { ctx.beginPath(); ctx.arc(r.x, r.z, r.r, 0, Math.PI * 2); ctx.fill(); }
     }
-    // faint 1px outlines at each layer boundary (975 / 1950 / 2925 m) so the
-    // zone edges read clearly
-    ctx.strokeStyle = 'rgba(255,255,255,0.16)'; ctx.lineWidth = 1;
-    for (let i = 1; i < LAYERS.length; i++) {
-      triPathScaled(Math.max(0, (INR - LAYERS[i].min) / INR));
-      ctx.stroke();
-    }
-    ctx.restore();
-    // coastline
-    triPath(); ctx.strokeStyle = 'rgba(126,178,222,0.55)'; ctx.lineWidth = 1.5; ctx.stroke();
-    // islands — all 13: the 3 faction starters (faction glyph + rim) and the
-    // 10 trade ports (anchor glyph + gold rim), each with a name label above.
-    // Starters also get a faint sanctuary circle (MAP.SAFE_R) and a dashed
-    // reef ring (REEF.r) whose two reefOpenings(f) angles show as gaps.
-    ctx.textAlign = 'center';
+
+    // --- islands: starter ports ringed in their faction color; small ports plain ---
     for (const isl of ISLANDS) {
-      const X = sx(isl.x), Y = sy(isl.z);
-      const starter = isl.faction >= 0;
-      const f = starter ? FACTIONS[isl.faction] : null;
-      if (starter) {
-        // sanctuary — very faint circle at MAP.SAFE_R
-        ctx.beginPath(); ctx.arc(X, Y, MAP.SAFE_R * k, 0, 7);
-        ctx.strokeStyle = 'rgba(140,233,154,0.16)'; ctx.lineWidth = 1; ctx.stroke();
-        // reef ring with the two openings as gaps
-        const gaps = reefOpenings(isl.faction);
-        const rr = REEF.r * k, gh = REEF.gapHalf;
-        ctx.beginPath();
-        ctx.arc(X, Y, rr, gaps[0] + gh, gaps[1] - gh);
-        ctx.moveTo(X + Math.cos(gaps[1] + gh) * rr, Y + Math.sin(gaps[1] + gh) * rr);
-        ctx.arc(X, Y, rr, gaps[1] + gh, gaps[0] - gh + Math.PI * 2);
-        ctx.strokeStyle = 'rgba(255,122,102,0.55)'; ctx.lineWidth = 1.5;
-        ctx.setLineDash([6, 5]); ctx.stroke(); ctx.setLineDash([]);
-      }
-      const ir = Math.max(3, isl.r * k);
-      ctx.beginPath(); ctx.arc(X, Y, ir, 0, 7); ctx.fillStyle = '#c2b280'; ctx.fill();
-      ctx.beginPath(); ctx.arc(X, Y, ir * 0.62, 0, 7); ctx.fillStyle = starter ? '#4d8f3f' : '#8a6d3b'; ctx.fill();
-      ctx.beginPath(); ctx.arc(X, Y, ir + 2.5, 0, 7);
-      ctx.strokeStyle = starter ? f.css : '#e0b84f'; ctx.lineWidth = 1.5; ctx.stroke();
-      if (ir > 5) {
-        ctx.fillStyle = starter ? f.css : '#ffe9a8';
-        ctx.font = '700 11px Segoe UI, system-ui, sans-serif';
-        ctx.fillText(starter ? f.glyph : '⚓', X, Y + 4);
-        ctx.fillStyle = starter ? '#dce7f2' : '#ffe9a8';
-        ctx.font = '600 10px Segoe UI, system-ui, sans-serif';
-        ctx.fillText(isl.name.toUpperCase(), X, Y - ir - 6);
+      const ir = Math.max(isl.r, 26 / k); // keep tiny ports visible at world zoom
+      const fac = W.FACTIONS[isl.faction];
+      ctx.beginPath(); ctx.arc(isl.x, isl.z, ir, 0, Math.PI * 2);
+      ctx.fillStyle = '#c9b27c'; ctx.fill();
+      ctx.lineWidth = 2 / k; ctx.strokeStyle = fac ? fac.color : '#fff'; ctx.stroke();
+      if (k * ir > 5) {
+        haloText(isl.name, isl.x, isl.z - ir - 14 / k, `${Math.max(9, 11 / k)}px 'Segoe UI', sans-serif`, '#ffe9a8');
       }
     }
-    // rocks
-    ctx.fillStyle = 'rgba(122,138,150,0.8)';
-    const rr = Math.max(0.8, 10 * k * 0.12);
-    for (const rk of ROCKS) { ctx.beginPath(); ctx.arc(sx(rk.x), sy(rk.z), rr, 0, 7); ctx.fill(); }
-    // fog of war — grid mask scaled up with smoothing for soft edges
-    if (!revealAll) {
-      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'medium';
-      ctx.drawImage(fogCv, sx(BX0), sy(BZ0), (BX1 - BX0) * k, (BZ1 - BZ0) * k);
-    }
-    // zone labels — drawn AFTER the fog so they stay readable over uncharted
-    // water too (the chart is the only place depth zones are ever shown).
-    // NAME + "Lv a–b": Abyss at the centroid, Deep Waters mid-band on the left
-    // side, Shallows/Patrol Waters along the axis toward the top vertex.
-    ctx.textAlign = 'center';
-    for (let i = 0; i < LAYERS.length; i++) {
-      const L = LAYERS[i];
-      const width = (isFinite(L.max) ? L.max : L.min + 900) - L.min; // band width (m)
-      if (width * k < 26) continue; // band too thin on screen at this zoom
-      const mid = L.min + width / 2;
-      let lx, lz;
-      if (i === LAYERS.length - 1) { lx = 0; lz = 0; } // Abyss — centroid
-      else if (i === LAYERS.length - 2) {              // Deep Waters — left mid-band
-        const mx = (VERTS[0].x + VERTS[1].x) / 2, mz = (VERTS[0].z + VERTS[1].z) / 2;
-        const s = 1 - mid / INR; // scale the edge midpoint toward the centroid
-        lx = mx * s; lz = mz * s;
-      } else {                                          // Shallows/Patrols — top axis
-        const s = (INR - mid) / INR;
-        lx = 0; lz = VERTS[0].z * s;
+
+    // --- other ships ---
+    const st = debug ? { ships: [] } : (getState ? getState() : null);
+    if (st && st.ships) {
+      for (const s of st.ships) {
+        const fac = W.FACTIONS[s.f];
+        ctx.beginPath(); ctx.arc(s.x, s.z, Math.max(14, 10 / k), 0, Math.PI * 2);
+        ctx.fillStyle = fac ? fac.color : '#fff'; ctx.fill();
       }
-      const X = sx(lx), Y = sy(lz);
-      ctx.font = '700 11px Segoe UI, system-ui, sans-serif';
-      ctx.strokeStyle = 'rgba(5,10,16,0.85)'; ctx.lineWidth = 3;
-      ctx.strokeText(L.name.toUpperCase(), X, Y);
-      ctx.fillStyle = L.color;
-      ctx.fillText(L.name.toUpperCase(), X, Y);
-      const lv = 'Lv ' + L.pveLv[0] + '–' + L.pveLv[1];
-      ctx.font = '600 10px Segoe UI, system-ui, sans-serif';
-      ctx.strokeText(lv, X, Y + 13);
-      ctx.fillStyle = 'rgba(220,231,242,0.92)';
-      ctx.fillText(lv, X, Y + 13);
     }
-    // other ships — hidden inside the fog unless reveal-all is on
-    for (const s of st.ships) {
-      if (!revealAll) {
-        const c = Math.floor((s.x - BX0) / CELL), r = Math.floor((s.z - BZ0) / CELL);
-        if (c < 0 || r < 0 || c >= COLS || r >= ROWS || !fog[r * COLS + c]) continue;
-      }
-      const f = FACTIONS[s.f] || FACTIONS[0];
-      ctx.beginPath(); ctx.arc(sx(s.x), sy(s.z), 3.5, 0, 7);
-      ctx.fillStyle = f.css; ctx.fill();
-      ctx.strokeStyle = '#ffffffaa'; ctx.lineWidth = 1; ctx.stroke();
+
+    // --- player + reveal radius ring ---
+    if (!debug && st && Number.isFinite(st.px)) {
+      ctx.beginPath(); ctx.arc(st.px, st.pz, REVEAL_R, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(232,217,160,0.25)'; ctx.lineWidth = 1.5 / k; ctx.stroke();
+      ctx.beginPath(); ctx.arc(st.px, st.pz, Math.max(20, 16 / k), 0, Math.PI * 2);
+      ctx.fillStyle = '#ffd76a'; ctx.fill();
+      ctx.strokeStyle = '#000'; ctx.lineWidth = 2 / k; ctx.stroke();
     }
-    // player marker (heading arrow) + reveal-radius ring
-    {
-      const px = sx(st.px), pz = sy(st.pz);
-      ctx.beginPath(); ctx.arc(px, pz, REVEAL_R * k, 0, 7);
-      ctx.strokeStyle = 'rgba(255,255,255,0.10)'; ctx.lineWidth = 1; ctx.stroke();
-      const f = FACTIONS[st.faction] || FACTIONS[0];
+
+    // --- fog of war (masked to the triangle; lifted by "Reveal all") ---
+    if (!debug && !revealAll) {
+      if (fogDirty) fogRedraw();
       ctx.save();
-      ctx.translate(px, pz);
-      ctx.rotate(Math.PI - st.h); // world +z is screen-down; heading 0 = +z
-      ctx.beginPath(); ctx.moveTo(0, -7); ctx.lineTo(4.5, 5); ctx.lineTo(0, 2.5); ctx.lineTo(-4.5, 5); ctx.closePath();
-      ctx.fillStyle = f.css; ctx.fill();
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.stroke();
+      triPath(); ctx.clip();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(fogCv, BX0, BZ0, COLS * CELL, ROWS * CELL);
       ctx.restore();
     }
-    // compass + 1 km scale bar
-    ctx.fillStyle = 'rgba(220,231,242,0.75)'; ctx.font = '700 12px Segoe UI, system-ui, sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('N', W - 26, 26);
-    ctx.beginPath(); ctx.moveTo(W - 26, 30); ctx.lineTo(W - 26, 44);
-    ctx.strokeStyle = 'rgba(220,231,242,0.5)'; ctx.lineWidth = 1; ctx.stroke();
-    const km = 1000 * k;
-    if (km > 20 && km < W - 60) {
-      const bx = 16, by = H - 22;
-      ctx.strokeStyle = 'rgba(220,231,242,0.8)'; ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(bx, by); ctx.lineTo(bx + km, by);
-      ctx.moveTo(bx, by - 4); ctx.lineTo(bx, by + 4);
-      ctx.moveTo(bx + km, by - 4); ctx.lineTo(bx + km, by + 4);
-      ctx.stroke();
-      ctx.fillStyle = 'rgba(220,231,242,0.8)'; ctx.font = '11px Segoe UI, system-ui, sans-serif'; ctx.textAlign = 'left';
-      ctx.fillText('1 km', bx + km + 6, by + 4);
-    }
-    // depth-layer legend — screen space, right side below the compass
-    {
-      const rows = LAYERS.slice().reverse(); // Abyss first — matches the centre-out bands
-      const lw = 182, rowH = 17, pad = 9;
-      const lh = pad * 2 + rows.length * rowH;
-      const lx = W - 14 - lw, ly = 56; // compass sits at top-right (y ≤ 44) — no overlap
-      ctx.fillStyle = 'rgba(8,15,24,0.78)';
-      ctx.fillRect(lx, ly, lw, lh);
-      ctx.strokeStyle = 'rgba(126,178,222,0.35)'; ctx.lineWidth = 1;
-      ctx.strokeRect(lx + 0.5, ly + 0.5, lw - 1, lh - 1);
-      ctx.textAlign = 'left';
-      for (let i = 0; i < rows.length; i++) {
-        const L = rows[i], ry = ly + pad + i * rowH + 9;
-        ctx.fillStyle = L.color; ctx.fillRect(lx + 8, ry - 7, 10, 10);
-        ctx.fillStyle = '#dce7f2'; ctx.font = '600 11px Segoe UI, system-ui, sans-serif';
-        ctx.fillText(L.name, lx + 24, ry + 2);
-        const range = isFinite(L.max) ? L.min + '–' + L.max + 'm' : L.min + 'm+';
-        ctx.fillStyle = 'rgba(220,231,242,0.55)'; ctx.font = '10px Segoe UI, system-ui, sans-serif';
-        ctx.textAlign = 'right';
-        ctx.fillText(range, lx + lw - 8, ry + 2);
-        ctx.textAlign = 'left';
+
+    // --- zone labels: number + name ---
+    if (!debug) {
+      // normal chart: label each layer once — bands 0–8 down the Crown (top)
+      // axis, center zones 9–14 down the middle axis (the old chart's habit).
+      const seen = new Set();
+      for (const rg of REGIONS) {
+        if (rg.corner !== 0 && rg.corner !== null) continue;
+        if (seen.has(rg.layer)) continue;
+        seen.add(rg.layer);
+        const L = LAYERS[rg.layer] || {};
+        const p = regionLabelPoint(rg);
+        haloText(`${rg.layer} · ${String(L.name || '?').toUpperCase()}`, p.x, p.z,
+          `700 ${Math.max(10, 13 / k)}px 'Segoe UI', sans-serif`, 'rgba(232,238,245,0.92)');
+        if (L.pveLv) haloText(`Lv ${L.pveLv[0]}–${L.pveLv[1]}`, p.x, p.z + Math.max(12, 15 / k),
+          `${Math.max(8, 10 / k)}px 'Segoe UI', sans-serif`, 'rgba(200,215,230,0.75)');
       }
+    } else {
+      // debug view (§8): every zone labeled with number + name.
+      for (const rg of REGIONS) {
+        const L = LAYERS[rg.layer] || {};
+        const p = regionLabelPoint(rg);
+        haloText(`${rg.layer} ${L.name || '?'}`, p.x, p.z,
+          `700 ${Math.max(10, 12 / k)}px 'Segoe UI', sans-serif`, 'rgba(255,255,255,0.95)');
+      }
+    }
+
+    ctx.restore();
+
+    // --- compass ---
+    ctx.save();
+    ctx.translate(W - 54, 64);
+    ctx.strokeStyle = 'rgba(201,162,39,0.8)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(0, 0, 22, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, -16); ctx.lineTo(6, 6); ctx.lineTo(0, 2); ctx.lineTo(-6, 6); ctx.closePath();
+    ctx.fillStyle = '#c9a227'; ctx.fill();
+    ctx.fillStyle = '#e8d9a0'; ctx.font = "700 10px 'Segoe UI', sans-serif";
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('N', 0, -30);
+    ctx.restore();
+
+    // --- scale bar (adaptive: 100 m … 500 km) ---
+    let barM = STEPS[0];
+    for (const s of STEPS) { barM = s; if (s * k >= W * 0.3) break; }
+    const bw = Math.min(barM * k, W * 0.4);
+    ctx.save();
+    ctx.strokeStyle = '#e8d9a0'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(16, H - 22); ctx.lineTo(16 + bw, H - 22);
+    ctx.moveTo(16, H - 26); ctx.lineTo(16, H - 18);
+    ctx.moveTo(16 + bw, H - 26); ctx.lineTo(16 + bw, H - 18);
+    ctx.stroke();
+    ctx.fillStyle = '#e8d9a0'; ctx.font = "11px 'Segoe UI', sans-serif";
+    ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+    ctx.fillText(barM >= 1000 ? `${barM / 1000} km` : `${barM} m`, 16, H - 28);
+    ctx.restore();
+
+    // --- legend: the 15 layers with their chart colors ---
+    const lw = 210, lh = 22 + LAYERS.length * 17 + 8;
+    const lx = W - lw - 14, ly = H - lh - 44;
+    if (ly > 40) {
+      ctx.fillStyle = 'rgba(4,12,20,0.72)';
+      ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(lx, ly, lw, lh, 8); else ctx.rect(lx, ly, lw, lh);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#c9a227'; ctx.font = "700 10px 'Segoe UI', sans-serif";
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText('LAYERS · 15 ZONES', lx + 12, ly + 12);
+      LAYERS.forEach((L, i) => {
+        const yy = ly + 26 + i * 17;
+        ctx.fillStyle = L.color;
+        ctx.fillRect(lx + 12, yy - 5, 10, 10);
+        ctx.fillStyle = L.safe ? '#8ce99a' : '#dfe8f2';
+        ctx.font = "10px 'Segoe UI', sans-serif";
+        ctx.fillText(`${L.id} · ${L.name}`, lx + 28, yy);
+        if (L.pveLv) {
+          ctx.fillStyle = 'rgba(200,215,230,0.6)';
+          ctx.textAlign = 'right';
+          ctx.fillText(`Lv ${L.pveLv[0]}–${L.pveLv[1]}`, lx + lw - 10, yy);
+          ctx.textAlign = 'left';
+        }
+      });
     }
   }
 
   // ---------- input ----------
   cv.addEventListener('wheel', (e) => {
     e.preventDefault();
-    setZoom(zoom * Math.exp(-e.deltaY * 0.0012), e.offsetX, e.offsetY);
+    const rect = cv.getBoundingClientRect();
+    zoomAt(e.clientX - rect.left, e.clientY - rect.top, Math.exp(-e.deltaY * 0.0012));
   }, { passive: false });
-  cv.addEventListener('dblclick', (e) => setZoom(zoom * 1.8, e.offsetX, e.offsetY));
-  cv.addEventListener('mousedown', (e) => {
-    if (e.button === 0) { dragging = true; dragX = e.clientX; dragY = e.clientY; cv.style.cursor = 'grabbing'; }
-  });
-  addEventListener('mousemove', (e) => {
+  cv.addEventListener('mousedown', (e) => { dragging = true; dragX = e.clientX; dragY = e.clientY; cv.style.cursor = 'grabbing'; });
+  window.addEventListener('mousemove', (e) => {
     if (!dragging) return;
     panX += e.clientX - dragX; panY += e.clientY - dragY;
     dragX = e.clientX; dragY = e.clientY;
-    clampPan();
+    clampPan(); draw();
   });
-  addEventListener('mouseup', (e) => {
-    if (e.button === 0 && dragging) { dragging = false; cv.style.cursor = 'grab'; }
+  window.addEventListener('mouseup', () => { dragging = false; cv.style.cursor = 'grab'; });
+  cv.addEventListener('dblclick', (e) => {
+    const rect = cv.getBoundingClientRect();
+    zoomAt(e.clientX - rect.left, e.clientY - rect.top, 1.6);
   });
-  ov.addEventListener('contextmenu', (e) => e.preventDefault()); // no OS menu over the chart
-  revealIn.onchange = () => { revealAll = revealIn.checked; };
-  zin.onclick = () => setZoom(zoom * 1.5, W / 2, H / 2);
-  zout.onclick = () => setZoom(zoom / 1.5, W / 2, H / 2);
-  closeBtn.onclick = () => hideMap();
-  addEventListener('resize', () => { if (open) resize(); });
-  addEventListener('beforeunload', fogFlush); // don't lose fog still queued in the debounce when the tab closes
-
-  // ---------- markets panel (tab next to the chart controls) ----------
-  // A scrollable list of every island with the goods it sells; the search box
-  // filters by good name (case-insensitive substring) down to the islands
-  // that stock it, showing that item's price. Markup lives in index.html.
-  const mktsBtn = document.getElementById('mapMktsBtn');
-  const mktsPanel = document.getElementById('mapMkts');
-  const mktsSearch = document.getElementById('mapMktsSearch');
-  const mktsList = document.getElementById('mapMktsList');
-  const mktsClose = document.getElementById('mapMktsClose');
-  function renderMarkets(q) {
-    if (!mktsList) return;
-    q = (q || '').trim().toLowerCase();
-    let html = '';
-    for (const isl of ISLANDS) {
-      let goods = isl.goods;
-      if (q) {
-        const hits = GOODS.filter((g) => isl.goods.includes(g.id) && g.name.toLowerCase().includes(q));
-        if (!hits.length) continue; // island doesn't sell anything matching
-        goods = hits.map((g) => g.id);
-      }
-      const zoneName = LAYERS[isl.zone] ? LAYERS[isl.zone].name : '—';
-      html += '<div class="mk-card"><div class="mk-head"><span class="mk-name">' + isl.name + '</span>' +
-        '<span class="mk-zone">' + zoneName + '</span></div>';
-      for (const gid of goods) {
-        const g = GOODS[gid];
-        html += '<div class="mk-row"><span>' + g.name + '</span><span class="mk-price">' + buyPrice(gid, isl) + ' g</span></div>';
-      }
-      html += '</div>';
-    }
-    mktsList.innerHTML = html || '<div class="mk-empty">No island sells that.</div>';
-  }
-  if (mktsBtn && mktsPanel && mktsList) {
-    renderMarkets('');
-    mktsBtn.onclick = () => mktsPanel.classList.toggle('on');
-    if (mktsClose) mktsClose.onclick = () => mktsPanel.classList.remove('on');
-    if (mktsSearch) mktsSearch.oninput = () => renderMarkets(mktsSearch.value);
-  }
+  if (zin) zin.onclick = () => setZoom(zoom * 1.25);
+  if (zout) zout.onclick = () => setZoom(zoom / 1.25);
+  if (closeBtn) closeBtn.onclick = hideMap;
+  if (revealIn) { revealIn.onchange = () => { revealAll = revealIn.checked; draw(); }; revealIn.checked = revealAll; }
+  if (mktsBtn) mktsBtn.onclick = toggleMkts;
+  window.addEventListener('resize', () => { if (open) { resize(); draw(); } });
 
   // ---------- open / close ----------
   function showMap() {
@@ -389,7 +630,7 @@ export function createMap(els, getState, onToggle) {
     open = true;
     ov.classList.add('on');
     resize();
-    zoomVal.textContent = Math.round(zoom * 100) + '%';
+    if (zoomVal) zoomVal.textContent = zoomLabel();
     if (onToggle) onToggle(true);
   }
   function hideMap() {
@@ -404,5 +645,35 @@ export function createMap(els, getState, onToggle) {
   function toggle() { if (open) hideMap(); else showMap(); }
   function update() { if (open) draw(); }
 
-  return { toggle, close: hideMap, isOpen: () => open, update, revealAt };
+  return { toggle, close: hideMap, isOpen: () => open, update, revealAt, showMap, resize };
+}
+
+// ---------- ?debugmap self-boot (directive §8 top-down comparison view) ----------
+// Renders the chart filling the viewport, every zone labeled with number+name,
+// independent of main.js (which we do not own). Works on any page that loads
+// this module — the game itself (?debugmap on the client URL) or a static
+// harness. Screenshotted via .dev/m7c-debugmap-shot.mjs.
+const DEBUG_BOOT = typeof location !== 'undefined' && new URLSearchParams(location.search).has('debugmap');
+if (DEBUG_BOOT && typeof document !== 'undefined') {
+  const boot = () => {
+    if (document.getElementById('tdDebugMap')) return; // module singleton guard
+    const host = document.createElement('div');
+    host.id = 'tdDebugMap';
+    host.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#04101a';
+    const cv = document.createElement('canvas');
+    cv.style.cssText = 'position:absolute;inset:0;width:100%;height:100%';
+    host.appendChild(cv);
+    (document.body || document.documentElement).appendChild(host);
+    const stub = { textContent: '', checked: true, onchange: null, onclick: null };
+    const api = createMap(
+      { ov: host, cv, revealIn: stub, zoomVal: { ...stub }, zin: { ...stub }, zout: { ...stub }, closeBtn: { ...stub } },
+      () => null, null, { debug: true },
+    );
+    api.showMap();
+    const loop = () => { api.update(); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+    window.__tdDebugMap = { api, canvas: cv }; // hook for the CDP shot script
+  };
+  if (document.body) boot();
+  else document.addEventListener('DOMContentLoaded', boot);
 }
