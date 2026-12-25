@@ -1,11 +1,65 @@
 // They Drown — shared world model (used by server AND client)
+// ============================================================
+// M7 MAP (docs/new-map.md): the world is a 100× triangle — SIDE = current
+// side × MAP_SCALE — split into 15 corner-weight layers by zoneAt(). Every
+// border, spawn and position derives from these constants. Distances scale;
+// ships, islands, waves, ship speed, weapon range and view distance keep
+// their current size in metres.
+// ============================================================
+export const MAP_SCALE = 100;
+const CURRENT_R = 7800; // V.01 triangle circumradius (m)
+export const SIDE = CURRENT_R * Math.sqrt(3) * MAP_SCALE; // ≈ 1,350,977 m
+const R = SIDE / Math.sqrt(3); // = 780,000 m — center to corner
+
+// Corner unit vectors in GAME axes (z− = north). The spec's CORNERS are the
+// same triangle rotated onto the existing factions: 0 Crown (top), 1 Company
+// (bottom-left), 2 Choir (bottom-right) — docs/new-map.md §3 "match them to
+// the existing factions".
+export const CORNERS = [
+  [0, -1],
+  [-Math.sqrt(3) / 2, 0.5],
+  [Math.sqrt(3) / 2, 0.5],
+];
+
 export const MAP = {
-  R: 7800,                 // triangle circumradius (m) — big map for 3000+ players (~160 km²)
-  CHUNK: 256,              // streaming chunk size (m)
-  ISLAND_R: 150,           // starter island radius
-  SAFE_R: 900,             // sanctuary radius around each home island (reef-guarded safe water)
-  BEGINNER_LV: 10,         // (legacy) level gate removed — the reef openings are the only gate
+  R,                  // triangle circumradius (m) — 100× the V.01 map
+  CHUNK: 256,         // streaming chunk size (m)
+  ISLAND_R: 150,      // starter island radius (m — unchanged by the scale)
+  SAFE_R: 900,        // (legacy V.01 sanctuary radius — superseded by layer-0 tips)
+  BEGINNER_LV: 10,    // (legacy) level gate removed — the safe-zone line is the gate
 };
+
+// The one zone function — client AND server (docs/new-map.md §3). Barycentric
+// corner weights: 1 at a corner, 0 on the opposite side. The largest weight
+// gives the layer. Returns null outside the world.
+export function zoneAt(x, z) {
+  const w = CORNERS.map(([cx, cz]) => (1 + 2 * (x * cx + z * cz) / R) / 3);
+  if (w.some((v) => v < 0)) return null; // outside the world
+
+  const max = Math.max(...w);
+  const corner = w.indexOf(max);
+
+  if (max >= 20 / 24) return { layer: 0, corner };
+  if (max > 0.5) {
+    const layer = Math.min(8, Math.max(1, 20 - Math.floor(max * 24)));
+    return { layer, corner };
+  }
+  const layer = Math.min(14, Math.max(9, 26 - Math.floor(max * 36)));
+  return { layer, corner: null }; // center
+}
+
+// Point on the corner→center line at corner weight w: p = corner·R·s with
+// s = (3w − 1)/2. Spawns and elite pins both derive from this.
+export function pointAtWeight(corner, w) {
+  const s = (3 * w - 1) / 2;
+  const [cx, cz] = CORNERS[corner];
+  return { x: cx * R * s, z: cz * R * s };
+}
+
+// Each faction spawns in its own tip, on the corner→center line, at corner
+// weight 0.94 (docs/new-map.md §4).
+export const SPAWN_WEIGHT = 0.94;
+export function spawnPoint(corner) { return pointAtWeight(corner, SPAWN_WEIGHT); }
 
 // ============================================================
 // TRADE ECONOMY — goods catalog + cargo. Every island stocks the tiers of
@@ -39,18 +93,17 @@ export const CARGO_CAP = 20; // starter sloop hold: 20 boxes (20 t)
 // Buy price at an island (base × the island's own price modifier)
 export function buyPrice(g, island) { return Math.round(GOODS[g].base * (island.priceMod || 1)); }
 // Sell price in a depth zone — deeper water pays more for goods, especially
-// low-tier staples that are scarce down there (the trade loop).
+// low-tier staples that are scarce down there (the trade loop). M7: `zone` is
+// a 0-14 layer; normalize onto the old 0-3 depth scale so the curve shape
+// (and its maximum bonus) is unchanged.
 export function sellPrice(g, zone) {
   const t = GOODS[g].tier;
-  return Math.round(GOODS[g].base * (1 + 0.6 * Math.max(0, zone - (t - 1))));
+  const z = (Math.max(0, zone) * 3) / 14;
+  return Math.round(GOODS[g].base * (1 + 0.6 * Math.max(0, z - (t - 1))));
 }
 
 // Rounded-triangle vertices: top = Crown, bottom-left = Company, bottom-right = Choir
-export const VERTS = [
-  { x: 0, z: -MAP.R },
-  { x: -MAP.R * 0.8660254, z: MAP.R * 0.5 },
-  { x: MAP.R * 0.8660254, z: MAP.R * 0.5 },
-];
+export const VERTS = CORNERS.map(([cx, cz]) => ({ x: cx * R, z: cz * R }));
 
 export const FACTIONS = [
   { id: 0, key: 'crown',   name: "The Crown's Wake",  glyph: '▲', home: 0, hull: 0x1f4e9c, sail: 0xe8ecf2, accent: 0xc9a227, css: '#1F4E9C', sea: 'Mercy Shallows' },
@@ -58,43 +111,45 @@ export const FACTIONS = [
   { id: 2, key: 'choir',   name: 'The Abyssal Choir', glyph: '~', home: 2, hull: 0x12181c, sail: 0x7fa89b, accent: 0x9b5de5, css: '#12181C', sea: "Choir's Cradle" },
 ];
 
-// Starter islands: pushed 420m inward from each vertex
+// Starter islands: pushed 420 m inward from each vertex in V.01 — the same
+// relative place on the ×MAP_SCALE map (42 km inward now).
 export const ISLANDS = VERTS.map((v, i) => {
   const d = Math.hypot(v.x, v.z);
-  const k = (d - 420) / d;
+  const k = (d - 420 * MAP_SCALE) / d;
   return { x: v.x * k, z: v.z * k, r: MAP.ISLAND_R, faction: i, name: ['Crownhold', 'Company Cove', "Choir's Cradle"][i] };
 });
 
 // Point sitting exactly at triDist d: on the edge of the similar triangle
-// offset inward by d (inradius 3900-d, same orientation), at fraction f along
+// offset inward by d (inradius R/2 − d, same orientation), at fraction f along
 // edge e. Guarantees the port lands in the intended depth band.
 function portAt(d, e, f) {
-  const k = (3900 - d) / 3900;
+  const k = (R / 2 - d) / (R / 2);
   const a = { x: VERTS[e].x * k, z: VERTS[e].z * k };
   const b = { x: VERTS[(e + 1) % 3].x * k, z: VERTS[(e + 1) % 3].z * k };
   return { x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f };
 }
 
 // Trade ports — two per depth band (zone assigned from layerAt at the bottom
-// of this file). Deeper ports stock better wares.
+// of this file). Deeper ports stock better wares. Distances ×MAP_SCALE.
 const PORT_DEFS = [
-  [500,  0, 0.50, "Gull's Rest"],
-  [500,  1, 0.35, 'Driftwood Key'],
-  [1450, 0, 0.30, 'Corsair Anchorage'],
-  [1450, 1, 0.60, 'Saltpenny Cove'],
-  [1450, 2, 0.45, "Widow's Watch"],
-  [2450, 0, 0.60, 'The Silent Market'],
-  [2450, 1, 0.25, "Serpent's Bazaar"],
-  [2450, 2, 0.70, 'Drowned Exchange'],
-  [3300, 0, 0.40, 'Abyssal Court'],
-  [3300, 2, 0.55, 'The Last Harbor'],
+  [50000,  0, 0.50, "Gull's Rest"],
+  [50000,  1, 0.35, 'Driftwood Key'],
+  [145000, 0, 0.30, 'Corsair Anchorage'],
+  [145000, 1, 0.60, 'Saltpenny Cove'],
+  [145000, 2, 0.45, "Widow's Watch"],
+  [245000, 0, 0.60, 'The Silent Market'],
+  [245000, 1, 0.25, "Serpent's Bazaar"],
+  [245000, 2, 0.70, 'Drowned Exchange'],
+  [330000, 0, 0.40, 'Abyssal Court'],
+  [330000, 2, 0.55, 'The Last Harbor'],
 ];
 for (const [d, e, f, name] of PORT_DEFS) {
   const p = portAt(d, e, f);
   ISLANDS.push({ x: p.x, z: p.z, r: 110, faction: -1, name });
 }
 
-// Deterministic scattered rocks (for foam rings + cover)
+// Deterministic scattered rocks (for foam rings + cover). Placeholder until
+// the M7 chunked generator lands (docs/new-map.md §7) — it scales with R.
 export function rocks() {
   const out = [];
   let s = 1234567;
@@ -104,7 +159,7 @@ export function rocks() {
     const x = Math.cos(a) * r, z = Math.sin(a) * r * 0.8;
     if (!inTriangle(x, z, 140)) continue;
     if (ISLANDS.some((p) => Math.hypot(p.x - x, p.z - z) < p.r + 220)) continue;
-    if (inSanctuary(x, z)) continue; // keep the sanctuary water clear
+    if (inSanctuary(x, z)) continue; // keep the safe tips clear
     out.push({ x, z, r: 8 + rnd() * 22 });
   }
   return out;
@@ -180,39 +235,62 @@ export const DEFAULT_CANNON = 1; // Long Gun — the auto-attack / default shot
 export function cannonCount(lv) { return Math.min(4, 1 + Math.floor(lv / 5)); }
 
 // ============================================================
-// DEPTH LAYERS — triangular bands measured by triDist (distance to the
-// triangle border, positive inside). The closer to the middle of the map the
-// deeper and harder. Each of the 3 sides shares the same band, so the whole
-// coast is "The Shallows" and the heart of the triangle is "The Abyss".
-// Bands are EQUAL WIDTH (975 m each — "same size from everyone"); the deeper
-// the band, the harder the water and the better the ports' wares.
-// Inradius = R/2 = 3900, so the Abyss is a central triangle (triDist 2925+).
+// LAYERS (M7, docs/new-map.md §3/§5) — 15 corner-weight zones: the safe tip
+// (0), 8 parallel bands in each corner (1-8), 6 zones in the central
+// upside-down triangle (9-14). Difficulty and reward rise with every layer;
+// pveLv spreads the old level bands evenly over the new ladder:
+// recommendedLevel = round(1 + (MAX_LEVEL−1)·layer/14).
 // ============================================================
-export const LAYERS = [
-  { id: 0, key: 'shallows', name: 'The Shallows',  min: 0,    max: 975,  pveLv: [1, 3],  loot: 1.0, color: '#3fb950', desc: 'Starter waters — reef-guarded sanctuaries and rookie corsairs' },
-  { id: 1, key: 'patrols',  name: 'Patrol Waters', min: 975,  max: 1950, pveLv: [4, 6],  loot: 1.5, color: '#4fc3f7', desc: 'Patrol sloops and sharks cruise these lanes' },
-  { id: 2, key: 'deep',     name: 'Deep Waters',   min: 1950, max: 2925, pveLv: [7, 10], loot: 2.5, color: '#9b5de5', desc: 'Serpents, squid and elite privateers' },
-  { id: 3, key: 'abyss',    name: 'The Abyss',     min: 2925, max: Infinity, pveLv: [10, 14], loot: 4.0, color: '#f85149', desc: "The Kraken's lair — the heart of the map" },
+export const MAX_LEVEL = 50;
+export function recommendedLevel(layer) { return Math.round(1 + ((MAX_LEVEL - 1) * layer) / 14); }
+
+const LAYER_DEFS = [
+  ['The Shallows',    '#3fb950', "Safe corner water — your faction's home tip; enemies are barred at the line"],
+  ['Patrol Waters',   '#4fc3f7', 'Patrol sloops and sharks cruise these lanes'],
+  ['Merchant Run',    '#48c9b0', 'Merchant convoys and their escorts work these runs'],
+  ['Trade Winds',     '#5b8fd6', 'Steady winds, busier lanes — and sharper teeth'],
+  ['Corsair Reach',   '#7a6fd0', 'Corsair squadrons hunt anything that strays off a patrol'],
+  ['Storm Belt',      '#9b5de5', 'Squall lines year-round; only hardened crews sail here'],
+  ['Broken Reefs',    '#b24fb0', 'Shattered stone — and worse company'],
+  ['The Frontier',    '#c94f7c', 'The last water with any law in it'],
+  ['Last Harbor',     '#d9480f', 'The final friendly face before the middle'],
+  ['Contested Sea',   '#c23b22', 'No flag claims this water — everyone sails it'],
+  ['Wreck Fields',    '#a12b1f', "Floating graves of a hundred failed runs"],
+  ['Ghost Waters',    '#7d1f1a', 'Fog rolls in uninvited; echoes answer back'],
+  ['The Black Fog',   '#57161a', 'Light dies early here. So do crews.'],
+  ['The Abyss',       '#3a1020', "The Kraken's lair — the heart of the map"],
+  ['The Drowned Eye', '#12060e', 'The center. Nothing sails out.'],
 ];
+export const LAYERS = LAYER_DEFS.map(([name, color, desc], id) => {
+  const rec = recommendedLevel(id);
+  return {
+    id, key: name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, ''),
+    name, safe: id === 0, color, desc,
+    pveLv: [rec, Math.min(MAX_LEVEL, rec + 3)],
+    loot: Math.round((1 + 0.25 * id) * 100) / 100,
+  };
+});
 
-// Which depth layer a position is in (0 = Shallows … 3 = Abyss)
-export function layerAt(x, z) {
-  const d = triDist(x, z);
-  for (let i = 0; i < LAYERS.length; i++) if (d < LAYERS[i].max) return i;
-  return LAYERS.length - 1;
-}
+// Which layer a position is in (0 = safe tip … 14 = The Drowned Eye); -1 outside.
+export function layerAt(x, z) { const z0 = zoneAt(x, z); return z0 ? z0.layer : -1; }
 
-// Safe = inside a faction sanctuary (reef-guarded home water, no spawns, no PvP)
-export function inSanctuary(x, z) {
-  for (let f = 0; f < 3; f++) if (distToHome(f, x, z) < MAP.SAFE_R) return true;
-  return false;
+// Safe = a layer-0 tip (docs/new-map.md §4). A faction may enter its OWN tip;
+// enemy factions are blocked at the line — the server enforces safeZoneBlock.
+export function inSafeZone(x, z) { const z0 = zoneAt(x, z); return !!z0 && z0.layer === 0; }
+export function inSanctuary(x, z) { return inSafeZone(x, z); } // legacy name (AI hold / NPC spawn exclusion)
+export function isSafe(x, z) { return inSafeZone(x, z); }
+// True if (x,z) is a layer-0 tip owned by a DIFFERENT faction → impassable.
+export function safeZoneBlock(x, z, faction) {
+  const z0 = zoneAt(x, z);
+  return !!z0 && z0.layer === 0 && z0.corner !== faction;
 }
-export function isSafe(x, z) { return inSanctuary(x, z); }
 
 // ============================================================
-// REEF — a ring of coral rock around every sanctuary with 1-2 openings
-// (gaps) you can sail through. The reef is the only gate out of the starter
-// water: ships cannot cross the ring except at an opening.
+// DEPRECATED (V.01 legacy) — the old sanctuary reef rings. The M7 map has no
+// blocking reefs: borders are reef-STYLE visuals on zoneAt lines near the
+// player (docs/new-map.md §6), and the only enforced line is the safe-zone
+// tip (safeZoneBlock above). Kept exported only so the V.01 chart code in
+// map.js keeps importing until the M7 chart redraw lands. Do not use.
 // ============================================================
 export const REEF = { r: 1000, half: 70, gapHalf: 0.14 }; // ring radius / half-width / gap half-angle
 
@@ -273,12 +351,14 @@ export function reefRocks() {
 // ============================================================
 // MAIN QUEST LINE — built around the depth layers. Sequential; the server
 // tracks { qIdx, qProgress } per player. Rewards unlock skills / gold.
+// M7: reach-layer targets remapped onto the 15-layer ladder in the same
+// order (docs/new-map.md §5).
 // ============================================================
 export const QUESTS = [
   { id: 0, key: 'first_tides',  title: 'First Tides',     desc: 'Sail beyond the Shallows into the Patrol Waters.',            type: 'reachLayer', layer: 1,                    reward: { gold: 50 } },
   { id: 1, key: 'pirate_bounty',title: 'Pirate Bounty',   desc: 'Sink 5 enemy ships in the deeper waters.',                    type: 'kill',       count: 5,                    reward: { gold: 100, unlockSkill: 2 } },
-  { id: 2, key: 'into_the_deep',title: 'Into the Deep',   desc: 'Push on and reach the Deep Waters.',                         type: 'reachLayer', layer: 2,                    reward: { gold: 200 } },
-  { id: 3, key: 'serpent_hunt', title: 'Serpent Hunt',    desc: 'Slay a sea serpent prowling the Deep Waters.',                type: 'killKind',   kind: 'serpent', count: 1,    reward: { gold: 300, unlockSkill: 3 } },
+  { id: 2, key: 'into_the_deep',title: 'Into the Deep',   desc: 'Push on and reach the Storm Belt.',                          type: 'reachLayer', layer: 5,                    reward: { gold: 200 } },
+  { id: 3, key: 'serpent_hunt', title: 'Serpent Hunt',    desc: 'Slay a sea serpent prowling the deeper waters.',              type: 'killKind',   kind: 'serpent', count: 1,    reward: { gold: 300, unlockSkill: 3 } },
   { id: 4, key: 'heart_abyss',  title: 'Heart of the Abyss', desc: 'Reach the Abyss and slay the Kraken at its heart.',        type: 'killKind',   kind: 'kraken',  count: 1,    reward: { gold: 1000, unlockSkill: 5, title: 'Kraken Slayer' } },
 ];
 
@@ -322,13 +402,13 @@ export function effFromCos(cosT) {
 
 // ============================================================
 // Attach economy data to every island (needs LAYERS, so this runs last):
-// zone = the depth band the island sits in; goods = every tier up to
-// zone+1 (deeper ports stock better wares); priceMod = the island's own
-// buy-price modifier (0.85 – 1.25), deterministic per island.
+// zone = the layer the island sits in; goods = tiers spread over the 15
+// layers in the old order (0-3 → tier 1, 4-7 → 2, 8-11 → 3, 12-14 → 4);
+// priceMod = the island's own buy-price modifier (0.85 – 1.25), deterministic.
 // ============================================================
 ISLANDS.forEach((p, i) => {
-  p.zone = layerAt(p.x, p.z);
+  p.zone = Math.max(0, layerAt(p.x, p.z));
   p.priceMod = 0.85 + ((i * 37) % 41) / 100;
-  const maxTier = Math.min(4, p.zone + 1);
+  const maxTier = p.zone < 4 ? 1 : p.zone < 8 ? 2 : p.zone < 12 ? 3 : 4;
   p.goods = GOODS.filter((g) => g.tier <= maxTier).map((g) => g.id);
 });
