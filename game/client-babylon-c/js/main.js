@@ -508,6 +508,7 @@ addEventListener('keydown', (e) => {
   if (!myShip) return; // in-game only — same guard as the map (M)
   if (e.code === 'KeyB') shipyardUI.toggle();
   else if (e.code === 'KeyJ') questUI.toggle();
+  else if (e.code === 'KeyC') { orbit.yawT = 0; orbit.pitchT = 0; } // M7D bug 2: explicit re-center of the free view
   else if (e.code === 'Escape') { shipyardUI.close(); questUI.close(); }
 });
 // Block the browser context menu (capture phase) so a held right-button drag is never
@@ -547,14 +548,16 @@ addEventListener('pointerup', (e) => {
   orbit.active = false; orbit.pid = -1;
   try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
   if (!orbit.dragged) inspect(e); // quick right-click = inspect
-  orbit.yawT = 0; orbit.pitchT = 0; // glide back to the follow cam
+  // M7D bug 2: free view PERSISTS after release (owner request) — the yaw/pitch
+  // offset stays where the player left it; press C to re-center on the follow cam.
 });
 // If the browser cancels the pointer (OS gesture, etc.) the drag is over — reset so the
 // camera can never stay latched in orbit mode.
 addEventListener('pointercancel', (e) => {
   if (!orbit.active || e.pointerId !== orbit.pid) return;
   orbit.active = false; orbit.pid = -1;
-  orbit.yawT = 0; orbit.pitchT = 0;
+  // M7D bug 2: cancel only un-latches the drag — the player's view offset persists
+  // (same as pointerup); C re-centers.
 });
 
 // ---------- chart map (M) ----------
