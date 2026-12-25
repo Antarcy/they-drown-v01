@@ -31,6 +31,42 @@ Status legend: ⏳ pending · 🔄 in progress · ✅ pass · ❌ fail · 🚫 b
   - Corner bands are R/16 wide, centre bands R/24 — "evenly spaced" holds within each
     family, not across (directive's own formula).
 - **Re-run required** against the real `world.js` once the M6 gate commit lands.
+- **2026-12-25 15:02 ✅ RE-RUN against the REAL `game/shared/world.js`** (commit aa4c6d3):
+  **276/276 pass, 0 fail — identical to the reference run, ZERO divergence** between the
+  shipped `zoneAt` and the directive §3 formula. No P0. Test used the module's own
+  `CORNERS` (shipped corner vectors are the directive's z-flipped onto game axes —
+  "rotate the input, not the rules" per §3; SIDE = 1,350,999.6 m, R = 780,000 m).
+  Evidence: `.dev/m7-zone-test-output.txt` (overwritten with the real-module run).
+
+## 1d. gen.js determinism tests — .dev/m7-gen-test.mjs
+
+- **2026-12-25 15:12 ✅ 74/74 pass, 0 fail** (3 consecutive clean runs; output saved to
+  `.dev/m7-gen-test-output.txt`). Pure math + one file read — no server, no DB.
+- T1 cross-import determinism: 44 chunk keys (incl. negative quadrants + extremes) →
+  byte-identical `chunkFeatures` output from TWO fresh module instances
+  (`?v=` cache-busted imports) + repeat-call stability. ✅
+- T2 distinct chunk pairs → different features: 100% of non-trivial pairs differ. ✅
+- T3 `wildnessAt` contract: 0 outside + 0 in layer-0 tips; 0.15+0.05L (L≤8), 0.6+0.08(L−9)
+  (L≥9); constant within every layer (20,000-point grid, spread < 1e-9); strictly rises
+  L1→L14. ✅
+- T4 radial transect (6,000 chunk samples grouped by layer): features/chunk
+  L2≈3.7 → L8≈6.1 → L11≈7.8 → L14≈9.8 — density AND island rarity AND mean rock radius
+  all rise toward the centre; no feature centre inside any safe tip; no feature inside
+  any fixed island's harbour approach (reserved() invariant). ✅
+- T5 `islandOutline`: 32 finite [x,z] pairs, first≠last, radii inside the 0.72–1.27·r
+  envelope after smoothing, deterministic per seed within AND across imports, consistent
+  winding, different seeds → different shapes; **format matches islands-baked.json**
+  (12 islands × 32 points, version 1 — raw format verified against file bytes: array of
+  [x,z] NUMBER pairs, not strings). ✅
+- T6 no whole-world enumeration: 2,000 chunk calls ≈ 0.00 ms each (< 5 s total bar),
+  every feature centre maps back to its own `chunkKey`, `featuresAt(x,z)` ≡
+  `chunkFeatures(floor(x/CHUNK), floor(z/CHUNK))`. ✅
+- Harness notes (NOT gen.js bugs): first run flagged (a) two identical EMPTY chunks in T2
+  and (b) "layer-0 chunks feature-free" — both were test-design flaws (empty≡empty is not
+  non-determinism; a chunk containing tip water may host features in its layer-1+ part).
+  Fixed; gen.js itself passed everything on first contact. Also: an earlier PowerShell
+  inspection mis-reported the baked outline format as "x z" strings (array
+  stringification artifact) — the raw file stores [x,z] number pairs, which gen.js matches.
 
 ## 1b. Safe-zone test — .dev/m7-safe-test.mjs (written ahead of foundation)
 
@@ -96,6 +132,31 @@ Status legend: ⏳ pending · 🔄 in progress · ✅ pass · ❌ fail · 🚫 b
 can run.
 
 ## 7. Observations for the coordinator
+
+### 7a. USER-REPORTED bugs (2026-12-25 ~15:05, via owner in WS-M7D session) — client-side, NOT my files to fix
+
+1. **Camera must not make the water move.** `js/sea.js` (Gerstner sea) is world-anchored by
+   design — vertex shader computes waves from the WORLD matrix (`sea.js:62`
+   `wp=(world*vec4(position,1.0)).xyz`), mesh follows player (`sea.js:252`). Prime suspect:
+   the **FFT ocean** (`js/fftsea.js` → `js/ocean/ocean-demo.js` WavesGenerator/OceanMaterial)
+   whose cascade tiles follow the camera; `main.js:163` ("M7B: snap the render origin to the
+   FFT cascade's tile LCM") is the compensation point. If tile motion isn't fully
+   compensated against the render origin, the wave pattern slides with the camera. Needs
+   runtime confirmation (post-gate): park the camera, watch a fixed world point's wave phase.
+   Owner: WS-M7B (render-origin/floating-origin work).
+2. **Right-click free view resets to the start instead of staying put.** Exact location:
+   `js/main.js:550` — on pointerup: `orbit.yawT = 0; orbit.pitchT = 0; // glide back to the
+   follow cam` (also `main.js:557` on pointercancel). The glide-back is deliberate in code
+   but contradicts the owner's expectation ("like any game that has this"). Fix = keep the
+   orbit offset after release (optionally decay only while the ship turns). Owner: WS-M7B/C
+   (client camera).
+3. **Water texture: "the one from GitHub, the first one, is the good one."** AMBIGUOUS —
+   asked the owner to clarify which asset. Current state: `sea.js` water is a procedural
+   shader (no texture); `ocean/ocean-demo.js:1002` references `assets.babylonjs.com` foam
+   mask (`FoamErodeMap`/`WhiteWater`); no local water texture file found in
+   `game/client-babylon-c/assets`. Awaiting owner answer before this can be actioned.
+
+### 7b. Misc
 
 - **13:32** `git status` shows uncommitted deletions of `docs/shots/*.png` (baseline,
   homeport, crop shots) and a modified `.dev/cdp-shot.png`. Not from WS-M7D (I have not
