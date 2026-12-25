@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { WebSocketServer } from 'ws';
-import { MAP, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, distToHome, xpForLevel, UPGRADES, upgradeCost, rocks, CANNONS, effFromCos, LAYERS, layerAt, isSafe, QUESTS, SKILLS, cannonCount, DEFAULT_CANNON, GOODS, buyPrice, sellPrice, inSanctuary, reefBlock } from '../shared/world.js';
+import { MAP, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, xpForLevel, UPGRADES, upgradeCost, CANNONS, effFromCos, LAYERS, layerAt, isSafe, QUESTS, SKILLS, cannonCount, DEFAULT_CANNON, GOODS, buyPrice, sellPrice, inSanctuary, safeZoneBlock, zoneAt } from '../shared/world.js';
 // M3a accounts (SPEC §9.1, D-006/D-007): all account logic lives in auth.js
 import { handleAuthApi, handleAccountLogin, AUTH_PATHS, consumeTicket, getAccountById, TICKET_TTL_MS } from './auth.js';
 // M5 streaming: uniform spatial hash grid for interest queries (snapshots + events)
@@ -175,13 +175,12 @@ function makeElite(def) {
 }
 const elites = []; // instantiated after nextId exists (see below)
 const ELITE_RESPAWN_MS = 180000;
-// Movement guard: entities (monsters/elites) never enter a reef band or a sanctuary
+// Movement guard: entities (monsters/elites) never enter ANY faction safe tip.
+// M7: the V.01 reef ring is deprecated — safe tips are the only no-go water for AI.
 function tryMoveEnt(e, nx, nz) {
-  if (reefBlock(nx, nz) || inSanctuary(nx, nz)) return false;
+  if (inSanctuary(nx, nz)) return false;
   e.x = nx; e.z = nz; return true;
 }
-// Spawns must sit outside EVERY faction sanctuary (with margin) — used for PvE spawns
-const clearOfSanctuaries = (x, z) => { for (let f = 0; f < 3; f++) if (distToHome(f, x, z) < MAP.SAFE_R + 120) return false; return true; };
 
 // ---------- weather (Markov chain per Deep) ----------
 const WSTATE = ['CALM', 'BREEZE', 'GALE', 'TEMPEST'];
@@ -206,9 +205,6 @@ function stepWeather() {
 }
 setInterval(stepWeather, 25000);
 const windVec = () => ({ x: Math.sin(weather.wd), z: Math.cos(weather.wd) });
-
-// ---------- static world ----------
-const ROCKS = rocks();
 
 // ---------- boat physics helpers (Deep QC sign-off) ----------
 // points of sail now come from shared/world.js (effFromCos, polar table
@@ -409,7 +405,7 @@ wss.on('connection', (ws, req) => {
     // depth layers + main quest + skills
     qIdx: 0, qProg: 0, auto: true, skillCd: {}, boostUntil: 0,
     // economy: coins + cargo hold + docked-island index (-1 = not docked)
-    coins: 200, cargo: {}, dk: -1, reefMsgAt: 0,
+    coins: 200, cargo: {}, dk: -1,
     // M6 ship yard: upgrade levels [hull,sails,cannons,hold,crew] + price-feed state
     up: [0, 0, 0, 0, 0], lastDk: -1, pricesAt: 0, pricesDirty: false,
     // M3a: account binding
@@ -619,7 +615,7 @@ function gainXp(p, n) {
   // M6: curve xpToNext(lv)=round(100·lv^2.2), cumulative xpForLevel; cap 50
   while (p.xp >= xpForLevel(p.lv + 1) && p.lv < 50) {
     p.lv++;
-    send(p, { t: 'ev', e: { k: 'lvl', lv: p.lv, xp: p.xp, m: p.lv === MAP.BEGINNER_LV ? 'Level 10 — a seasoned sailor! The reef openings lead to deeper waters.' : 'Level up! Now ' + p.lv } });
+    send(p, { t: 'ev', e: { k: 'lvl', lv: p.lv, xp: p.xp, m: p.lv === MAP.BEGINNER_LV ? 'Level 10 — a seasoned sailor! Open water lies beyond the safe tips.' : 'Level up! Now ' + p.lv } });
   }
 }
 
@@ -743,8 +739,10 @@ function pveStep(p) {
     const kindKey = pool[Math.floor(Math.random() * pool.length)];
     const a = Math.random() * Math.PI * 2, r = 220 + Math.random() * 320;
     const x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r;
-    // spawns: inside the band, clear of every sanctuary, out of the reef, away from islands
-    if (inTriangle(x, z, 80) && layerAt(x, z) === myLayer && clearOfSanctuaries(x, z) && !reefBlock(x, z) && !ISLANDS.some((i) => Math.hypot(i.x - x, i.z - z) < i.r + 200)) {
+    // M7 spawns: inside the player's own band, never layer 0 (the playerSafe gate
+    // above already blocks sanctuary water), away from islands. The old
+    // reef/clearOfSanctuaries checks are gone with the V.01 ring.
+    if (myLayer > 0 && inTriangle(x, z, 80) && layerAt(x, z) === myLayer && !ISLANDS.some((i) => Math.hypot(i.x - x, i.z - z) < i.r + 200)) {
       spawnEnemy(p, kindKey, x, z);
     }
   }
@@ -920,15 +918,28 @@ setInterval(() => {
     p.vx *= 1 - 1.6 * DT; p.vz *= 1 - 1.6 * DT;
     let nx = p.x + (fx * p.sp + p.vx) * DT, nz = p.z + (fz * p.sp + p.vz) * DT;
     if (!inTriangle(nx, nz, 70)) { nx = p.x; nz = p.z; p.sp *= 0.4; }
-    // REEF BARRIER: the coral ring around each sanctuary is impassable except
-    // at its openings. Try axis-separated moves so ships slide along the reef.
-    if (reefBlock(nx, nz)) {
+    // M7 SAFE-TIP BARRIER (replaces the deprecated V.01 reef ring): water inside
+    // ANOTHER faction's tip is impassable — your own tip and all open water are
+    // free. Axis-separated slide so ships scrape along the tip boundary instead
+    // of stopping dead. Presence exemption: a ship already inside a blocked tip
+    // (only reachable via admin move) may still sail within it and leave.
+    const zTip = zoneAt(nx, nz);
+    const zCur = zoneAt(p.x, p.z);
+    const tipWater = (tx, tz) => {
+      const zz = zoneAt(tx, tz);
+      if (!zz || zz.layer !== 0) return false;
+      return zz.corner !== p.faction && !(zCur && zCur.layer === 0 && zz.corner === zCur.corner);
+    };
+    if (zTip && tipWater(nx, nz)) {
       const rx = p.x + (fx * p.sp + p.vx) * DT, rz = p.z + (fz * p.sp + p.vz) * DT;
-      if (!reefBlock(rx, p.z)) { nx = rx; nz = p.z; }
-      else if (!reefBlock(p.x, rz)) { nx = p.x; nz = rz; }
+      if (!tipWater(rx, p.z)) { nx = rx; nz = p.z; }
+      else if (!tipWater(p.x, rz)) { nx = p.x; nz = rz; }
       else {
         nx = p.x; nz = p.z; p.sp *= 0.3;
-        if (Date.now() - p.reefMsgAt > 10000) { p.reefMsgAt = Date.now(); send(p, { t: 'ev', e: { k: 'zone', m: 'The reef blocks the way — sail for an opening.' } }); }
+        if (Date.now() - p.zoneMsgAt > 10000) {
+          p.zoneMsgAt = Date.now();
+          send(p, { t: 'ev', e: { k: 'zone', m: `Safe water — only the ${FACTIONS[zTip.corner].name} may enter. Turn back.` } });
+        }
       }
     }
     p.x = nx; p.z = nz;
