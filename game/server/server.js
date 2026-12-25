@@ -13,6 +13,8 @@ import { handleAuthApi, handleAccountLogin, AUTH_PATHS, consumeTicket, getAccoun
 import { SpatialGrid } from './spatial.js';
 // M6 progression: upgrade effects + supply/demand stock + persistence helpers
 import { UPGRADE_ORDER, EFFECTS, maxHpOf, speedMultOf, dmgMultOf, cargoCapOf, repairMultOf, regenPerSecOf, STOCK, getStock, demandFactor, adjustStock, driftStocks, pricePack, parseCargo, parseUpgrades } from './progression.js';
+// M7SPEC spectator mode (owner request): admin-only observer WS + target list — additive, see spectate.js
+import { createSpectateWS, spectateTargets } from './spectate.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const GAME = path.join(ROOT, '..');
@@ -260,6 +262,13 @@ const server = http.createServer((req, res) => {
   rs.pipe(res);
 });
 
+// ---------- M7SPEC spectator mode (additive hook; admin-only) ----------
+// Observer sockets on /ws/spec authenticate with an admin session token (the
+// same `sess-…` tokens /api/login issues). Observers are NEVER added to the
+// players map — they only read state via the 15 Hz feed in spectate.js.
+const SPEC_CTX = { isValidAdmin: (t) => sessions.has(t) && sessions.get(t) > Date.now(), players, elites };
+createSpectateWS(server, SPEC_CTX);
+
 const MAX_BODY = 64 * 1024; // M2 security (AUDIT §9.4): cap HTTP request body size
 function readBody(req) {
   return new Promise((res) => {
@@ -299,6 +308,8 @@ async function api(req, res, u) {
   // M3a: account routes (register/logout/me/ticket/verify/reset/discord)
   if (AUTH_PATHS.includes(p) || p.startsWith('/api/discord/')) return handleAuthApi(req, res, u, AUTH_CTX);
   if (!authed(req)) { res.writeHead(401); return res.end(JSON.stringify({ ok: false, err: 'unauthorized' })); }
+  // M7SPEC: admin-only spectator target list — ALL online characters (players + bots)
+  if (req.method === 'GET' && p === '/api/spectate/targets') return spectateTargets(res, SPEC_CTX);
   if (req.method === 'GET' && p === '/api/players') {
     const list = db
       ? db.prepare('SELECT name,faction,level,xp,loot,admin,x,z FROM players').all()
