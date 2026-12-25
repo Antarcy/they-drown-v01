@@ -108,7 +108,7 @@ const ROCKS = (() => {
 })();
 
 // ---------- exact zone polygons (half-plane clipping — directive §3) ----------
-// w_c(p) = 1/3 + ax·x + az·z  with ax = 2·cx/R. Every zone is an intersection
+// w_c(p) = 1/3 + ax·x + az·z  with ax = 2·cx/(3R). Every zone is an intersection
 // of half-planes, so Sutherland–Hodgman clipping of the big triangle yields
 // pixel-exact straight borders that agree with zoneAt() to the metre.
 //   corner c, layer 0 : w_c ≥ 20/24                       (tip triangle)
@@ -116,7 +116,7 @@ const ROCKS = (() => {
 //   center   L (9–13) : T((27−L)/36) minus T((26−L)/36)   (nested rings)
 //   center   14       : T(13/36)                          (core triangle)
 // where T(v) = {all w_c ≤ v} is an inverted triangle (w_c ≤ v ⇔ −w_c ≥ v−1/3).
-const WF = CORNERS.map(([cx, cz]) => ({ ax: 2 * cx / R, az: 2 * cz / R }));
+const WF = CORNERS.map(([cx, cz]) => ({ ax: 2 * cx / (3 * R), az: 2 * cz / (3 * R) }));
 
 function clipGE(poly, nx, nz, rhs) { // keep the half-plane n·p ≥ rhs
   const out = [];
@@ -256,7 +256,7 @@ export function createMap(els, getState, onToggle, opts) {
   const { ov, cv, revealIn, zoomVal, zin, zout, closeBtn } = els;
   const debug = !!(opts && opts.debug);
   const ctx = cv.getContext('2d');
-  let W = 0, H = 0, dpr = 1;
+  let CW = 0, CH = 0, dpr = 1; // canvas CSS size (CW/CH — never W: that is the world namespace!)
   let zoom = 1, panX = 0, panY = 0;
   let open = false, revealAll = debug;
   let dragging = false, dragX = 0, dragY = 0;
@@ -348,20 +348,20 @@ export function createMap(els, getState, onToggle, opts) {
 
   // ---------- sizing / view fit ----------
   function fit() {
-    const k = Math.min((W - 2 * PAD) / (BX1 - BX0), (H - 2 * PAD) / (BZ1 - BZ0));
+    const k = Math.min((CW - 2 * PAD) / (BX1 - BX0), (CH - 2 * PAD) / (BZ1 - BZ0));
     return Math.max(1e-6, k);
   }
   let fitK = 1e-6;
   function resize() {
     dpr = window.devicePixelRatio || 1;
-    W = ov.clientWidth; H = ov.clientHeight;
-    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    CW = ov.clientWidth; CH = ov.clientHeight;
+    cv.width = Math.round(CW * dpr); cv.height = Math.round(CH * dpr);
     fitK = fit();
   }
   function clampPan() {
     const k = fitK * zoom;
     const cx = (BX0 + BX1) / 2, cz = (BZ0 + BZ1) / 2;
-    const limX = ((BX1 - BX0) / 2) * k + W / 2, limY = ((BZ1 - BZ0) / 2) * k + H / 2;
+    const limX = ((BX1 - BX0) / 2) * k + CW / 2, limY = ((BZ1 - BZ0) / 2) * k + CH / 2;
     const cX = (cx - CX) * k, cY = (cz - CZ) * k; // world-center offset from pan origin
     panX = Math.max(cX - limX, Math.min(cX + limX, panX));
     panY = Math.max(cY - limY, Math.min(cY + limY, panY));
@@ -375,13 +375,13 @@ export function createMap(els, getState, onToggle, opts) {
   // zoom keeping the world point under screen (sx,sy) fixed
   function zoomAt(sx, sy, factor) {
     const k0 = fitK * zoom;
-    const wx = (sx - W / 2 - panX) / k0 + CX, wz = (sy - H / 2 - panY) / k0 + CZ;
+    const wx = (sx - CW / 2 - panX) / k0 + CX, wz = (sy - CH / 2 - panY) / k0 + CZ;
     const z0 = zoom;
     zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoom * factor));
     if (zoom === z0) return;
     const k1 = fitK * zoom;
-    panX = sx - W / 2 - (wx - CX) * k1;
-    panY = sy - H / 2 - (wz - CZ) * k1;
+    panX = sx - CW / 2 - (wx - CX) * k1;
+    panY = sy - CH / 2 - (wz - CZ) * k1;
     if (zoomVal) zoomVal.textContent = zoomLabel();
     clampPan(); draw();
   }
@@ -399,23 +399,25 @@ export function createMap(els, getState, onToggle, opts) {
     for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].z);
     ctx.closePath();
   }
-  function haloText(txt, x, y, font, fill, align) {
+  function haloText(txt, x, y, font, fill, align, k) {
     ctx.font = font; ctx.textAlign = align || 'center'; ctx.textBaseline = 'middle';
-    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineJoin = 'round';
+    ctx.lineWidth = 3 / (k || 1); ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineJoin = 'round';
     ctx.strokeText(txt, x, y);
     ctx.fillStyle = fill; ctx.fillText(txt, x, y);
   }
 
   function draw() {
-    if (!W || !H) return;
+    if (!CW || !CH) return;
     const k = fitK * zoom;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, W, H);
+    ctx.clearRect(0, 0, CW, CH);
     ctx.fillStyle = '#04101a'; // outside-the-world void
-    ctx.fillRect(0, 0, W, H);
+    ctx.fillRect(0, 0, CW, CH);
 
     ctx.save();
-    ctx.translate(W / 2 + panX, H / 2 + panY);
+    // world (CX,CZ) — the bounds center — sits at screen center + pan (same
+    // convention as the old sx/sy helpers, zoomAt and clampPan).
+    ctx.translate(CW / 2 + panX - CX * k, CH / 2 + panY - CZ * k);
     ctx.scale(k, k);
 
     // --- ocean inside the triangle (vertical gradient, screen-space anchored) ---
@@ -482,7 +484,7 @@ export function createMap(els, getState, onToggle, opts) {
       ctx.fillStyle = '#c9b27c'; ctx.fill();
       ctx.lineWidth = 2 / k; ctx.strokeStyle = fac ? fac.color : '#fff'; ctx.stroke();
       if (k * ir > 5) {
-        haloText(isl.name, isl.x, isl.z - ir - 14 / k, `${Math.max(9, 11 / k)}px 'Segoe UI', sans-serif`, '#ffe9a8');
+        haloText(isl.name, isl.x, isl.z - ir - 14 / k, `${Math.max(9, 11 / k)}px 'Segoe UI', sans-serif`, '#ffe9a8', null, k);
       }
     }
 
@@ -527,9 +529,9 @@ export function createMap(els, getState, onToggle, opts) {
         const L = LAYERS[rg.layer] || {};
         const p = regionLabelPoint(rg);
         haloText(`${rg.layer} · ${String(L.name || '?').toUpperCase()}`, p.x, p.z,
-          `700 ${Math.max(10, 13 / k)}px 'Segoe UI', sans-serif`, 'rgba(232,238,245,0.92)');
+          `700 ${Math.max(10, 13 / k)}px 'Segoe UI', sans-serif`, 'rgba(232,238,245,0.92)', null, k);
         if (L.pveLv) haloText(`Lv ${L.pveLv[0]}–${L.pveLv[1]}`, p.x, p.z + Math.max(12, 15 / k),
-          `${Math.max(8, 10 / k)}px 'Segoe UI', sans-serif`, 'rgba(200,215,230,0.75)');
+          `${Math.max(8, 10 / k)}px 'Segoe UI', sans-serif`, 'rgba(200,215,230,0.75)', null, k);
       }
     } else {
       // debug view (§8): every zone labeled with number + name.
@@ -537,7 +539,7 @@ export function createMap(els, getState, onToggle, opts) {
         const L = LAYERS[rg.layer] || {};
         const p = regionLabelPoint(rg);
         haloText(`${rg.layer} ${L.name || '?'}`, p.x, p.z,
-          `700 ${Math.max(10, 12 / k)}px 'Segoe UI', sans-serif`, 'rgba(255,255,255,0.95)');
+          `700 ${Math.max(10, 12 / k)}px 'Segoe UI', sans-serif`, 'rgba(255,255,255,0.95)', null, k);
       }
     }
 
@@ -545,7 +547,7 @@ export function createMap(els, getState, onToggle, opts) {
 
     // --- compass ---
     ctx.save();
-    ctx.translate(W - 54, 64);
+    ctx.translate(CW - 54, 64);
     ctx.strokeStyle = 'rgba(201,162,39,0.8)'; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(0, 0, 22, 0, Math.PI * 2); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(0, -16); ctx.lineTo(6, 6); ctx.lineTo(0, 2); ctx.lineTo(-6, 6); ctx.closePath();
@@ -556,23 +558,23 @@ export function createMap(els, getState, onToggle, opts) {
 
     // --- scale bar (adaptive: 100 m … 500 km) ---
     let barM = STEPS[0];
-    for (const s of STEPS) { barM = s; if (s * k >= W * 0.3) break; }
-    const bw = Math.min(barM * k, W * 0.4);
+    for (const s of STEPS) { barM = s; if (s * k >= CW * 0.3) break; }
+    const bw = Math.min(barM * k, CW * 0.4);
     ctx.save();
     ctx.strokeStyle = '#e8d9a0'; ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(16, H - 22); ctx.lineTo(16 + bw, H - 22);
-    ctx.moveTo(16, H - 26); ctx.lineTo(16, H - 18);
-    ctx.moveTo(16 + bw, H - 26); ctx.lineTo(16 + bw, H - 18);
+    ctx.moveTo(16, CH - 22); ctx.lineTo(16 + bw, CH - 22);
+    ctx.moveTo(16, CH - 26); ctx.lineTo(16, CH - 18);
+    ctx.moveTo(16 + bw, CH - 26); ctx.lineTo(16 + bw, CH - 18);
     ctx.stroke();
     ctx.fillStyle = '#e8d9a0'; ctx.font = "11px 'Segoe UI', sans-serif";
     ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
-    ctx.fillText(barM >= 1000 ? `${barM / 1000} km` : `${barM} m`, 16, H - 28);
+    ctx.fillText(barM >= 1000 ? `${barM / 1000} km` : `${barM} m`, 16, CH - 28);
     ctx.restore();
 
     // --- legend: the 15 layers with their chart colors ---
     const lw = 210, lh = 22 + LAYERS.length * 17 + 8;
-    const lx = W - lw - 14, ly = H - lh - 44;
+    const lx = CW - lw - 14, ly = CH - lh - 44;
     if (ly > 40) {
       ctx.fillStyle = 'rgba(4,12,20,0.72)';
       ctx.strokeStyle = 'rgba(255,255,255,0.14)';
@@ -621,7 +623,9 @@ export function createMap(els, getState, onToggle, opts) {
   if (zout) zout.onclick = () => setZoom(zoom / 1.25);
   if (closeBtn) closeBtn.onclick = hideMap;
   if (revealIn) { revealIn.onchange = () => { revealAll = revealIn.checked; draw(); }; revealIn.checked = revealAll; }
-  if (mktsBtn) mktsBtn.onclick = toggleMkts;
+  // markets button lives in index.html (not passed through els) — old contract
+  const mktsBtnEl = document.getElementById('mapMktsBtn');
+  if (mktsBtnEl) mktsBtnEl.onclick = toggleMkts;
   window.addEventListener('resize', () => { if (open) { resize(); draw(); } });
 
   // ---------- open / close ----------

@@ -1,0 +1,8 @@
+<!doctype html><html><head><meta charset="utf-8"><title>PROBE: booting</title>
+<script type="importmap">{ "imports": { "/shared/world.js": "../game/shared/world.js" } }</script>
+</head><body>
+<script type="module">
+import { CHART } from '../game/client-babylon-c/js/map.js';
+document.title = 'PROBE-B-OK side=' + Math.round(CHART.SIDE) + ' regions=' + CHART.REGIONS.length + ' islands=' + CHART.ISLANDS.length;
+</script>
+</body></html>

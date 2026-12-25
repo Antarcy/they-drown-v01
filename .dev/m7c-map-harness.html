@@ -1,0 +1,220 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>M7C-HARNESS: running…</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#04101a}
+  #stage{position:fixed;top:0;left:0;width:1280px;height:800px}
+  #verify{position:fixed;bottom:0;left:0;z-index:999;background:#000c;color:#8ce99a;
+          font:11px/1.5 Consolas,monospace;padding:6px;white-space:pre-wrap;max-width:900px}
+</style>
+<!-- M7C chart harness. Served by .dev/serve-harness.mjs on :8123.
+     Plain load  → runs the check suite (geometry cross-check vs an INDEPENDENT
+                   copy of the docs/new-map.md §3 formula + pixel probes), writes
+     results to #verify and document.title.
+     ?debugmap   → map.js self-boots its full-screen labeled chart; this page
+                   just imports the module and stays out of the way (CDP shot). -->
+<script type="importmap">
+{ "imports": { "/shared/world.js": "../game/shared/world.js" } }
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="verify">harness booting…</div>
+<script type="module">
+import * as W from '/shared/world.js';
+import { createMap, regionAt, layerInfoAt, CHART, CHART_VIEW as V } from '../game/client-babylon-c/js/map.js';
+
+const out = [];
+let pass = 0, fail = 0;
+const ok = (name, cond, extra) => {
+  if (cond) { pass++; out.push(`PASS  ${name}`); }
+  else { fail++; out.push(`FAIL  ${name}${extra ? '  — ' + extra : ''}`); }
+};
+const DPR = window.devicePixelRatio || 1;
+const done = () => {
+  out.push(`(devicePixelRatio = ${DPR})`);
+  document.getElementById('verify').textContent = out.join('\n') + `\n\n== ${pass} passed, ${fail} failed ==`;
+  document.title = fail === 0 ? `M7C-HARNESS PASS ${pass}/${pass + fail}` : `M7C-HARNESS FAIL ${fail}/${pass + fail}`;
+  window.__m7cResult = { pass, fail, lines: out };
+};
+
+if (new URLSearchParams(location.search).has('debugmap')) {
+  // map.js self-boot renders the labeled top-down chart; nothing to check here.
+  document.title = 'M7C-DEBUG';
+} else {
+  try { await runChecks(); } catch (e) {
+    ok('harness ran without throwing', false, e && (e.stack || e.message));
+  }
+  done();
+}
+
+async function runChecks() {
+  const R = CHART.SIDE / Math.sqrt(3);
+  ok('world is V.01 (shim active) or M7 (shared)', CHART.HAS_M7 === false || CHART.HAS_M7 === true,
+     `HAS_M7=${CHART.HAS_M7}`);
+  ok('SIDE ≈ 1,351,000 m', Math.abs(CHART.SIDE - 1350999.63) < 1, `SIDE=${CHART.SIDE}`);
+  ok('R = 780,000 m', Math.abs(R - 780000) < 1, `R=${R}`);
+
+  // ---- independent implementation of the directive §3 formula (game axes) ----
+  const COR = [[0, -1], [-Math.sqrt(3) / 2, 0.5], [Math.sqrt(3) / 2, 0.5]];
+  function indepZone(x, z) {
+    const w = COR.map(([cx, cz]) => (1 + 2 * (x * cx + z * cz) / R) / 3);
+    if (w.some((v) => v < 0)) return null;
+    const max = Math.max(...w);
+    const corner = w.indexOf(max);
+    if (max >= 20 / 24) return { layer: 0, corner };
+    if (max > 0.5) return { layer: Math.min(8, Math.max(1, 20 - Math.floor(max * 24))), corner };
+    return { layer: Math.min(14, Math.max(9, 26 - Math.floor(max * 36))), corner: null };
+  }
+  const wOf = (x, z, c) => (1 + 2 * (x * COR[c][0] + z * COR[c][1]) / R) / 3;
+  // all zone-boundary weight thresholds (metres-sensitive skip band)
+  const THRESH = [];
+  for (let k = 12; k <= 21; k++) THRESH.push(k / 24);
+  for (let k = 13; k <= 18; k++) THRESH.push(k / 36);
+  const nearBoundary = (x, z) => {
+    // |∇w_c| = 2/(3R) per metre → world distance of a weight gap Δw is Δw·(3R/2) = 1.5·R·Δw
+    for (let c = 0; c < 3; c++)
+      for (const v of THRESH)
+        if (1.5 * R * Math.abs(wOf(x, z, c) - v) < 0.5) return true;
+    return false;
+  };
+
+  // ---- [A] geometry: chart polygons vs the formula, 800 seeded points ----
+  let seed = 123456789;
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  let checked = 0, mismatch = 0, firstBad = '';
+  const [V0, V1, V2] = CHART.VERTS;
+  let guard = 0;
+  while (checked < 800 && guard++ < 60000) { // guard: never wedge the renderer on a sampling bug
+    const a = rnd(), b = rnd();
+    const u = 1 - Math.sqrt(a), vv = Math.sqrt(a) * (1 - b), ww = Math.sqrt(a) * b;
+    if (u < 0.003 || vv < 0.003 || ww < 0.003) continue;
+    const x = u * V0.x + vv * V1.x + ww * V2.x;
+    const z = u * V0.z + vv * V1.z + ww * V2.z;
+    if (nearBoundary(x, z)) continue;
+    checked++;
+    const got = regionAt(x, z);
+    const exp = indepZone(x, z);
+    if (got !== (exp ? exp.layer : null)) {
+      mismatch++;
+      if (!firstBad) firstBad = `(${x.toFixed(0)},${z.toFixed(0)}) got=${got} exp=${exp && exp.layer}`;
+    }
+  }
+  ok(`[A] 800 random points: chart polygons == zoneAt formula (${checked} checked)`, mismatch === 0 && checked >= 800,
+     firstBad || (checked < 800 ? `sampling stalled at ${checked}/800` : ''));
+
+  // outside the triangle → null
+  const outside = [[0, -R * 1.15], [-R * 1.1, -R * 0.6], [R * 1.1, -R * 0.6], [-R, R * 0.7], [R, R * 0.7], [0, R * 0.62]];
+  ok('[A2] outside points → null', outside.every(([x, z]) => regionAt(x, z) === null));
+
+  // corner tips → layer 0; center axis → 9..14 in order
+  ok('[A3] three corner tips → layer 0', COR.every(([cx, cz]) => {
+    const p = { x: cx * R * 0.9, z: cz * R * 0.9 };
+    return regionAt(p.x, p.z) === 0;
+  }));
+  let axisOk = true;
+  for (let L = 9; L <= 14; L++) {
+    const z = (R * (14.5 - L)) / 12;
+    if (regionAt(0, z) !== L) { axisOk = false; out.push(`      axis L=${L} z=${z.toFixed(0)} got=${regionAt(0, z)}`); }
+  }
+  ok('[A4] center axis label points → layers 9,10,…,14 in order', axisOk);
+
+  // island zones (computed from zoneAt in shim mode) must agree with polygons
+  const islBad = CHART.ISLANDS.filter((i) => regionAt(i.x, i.z) !== i.zone);
+  ok(`[A5] all ${CHART.ISLANDS.length} islands: polygon region == island.zone`, islBad.length === 0,
+     islBad.map((i) => i.name).join(','));
+
+  // ---- [B] data compatibility for trade.js / shipyard.js / questlog.js ----
+  ok('[B1] LAYERS has 15 entries', CHART.LAYERS.length === 15);
+  ok('[B2] every LAYER has name/color/pveLv/id', CHART.LAYERS.every((L) =>
+    Number.isInteger(L.id) && typeof L.name === 'string' && /^#[0-9a-f]{6}$/i.test(L.color) && Array.isArray(L.pveLv) && L.pveLv.length === 2));
+  ok('[B3] only layer 0 is safe', CHART.LAYERS.filter((L) => L.safe).length === 1 && CHART.LAYERS[0].safe === true);
+  ok('[B4] every island zone in 0..14 and has goods', CHART.ISLANDS.every((i) =>
+    i.zone >= 0 && i.zone <= 14 && Array.isArray(i.goods)));
+  ok('[B5] layerInfoAt: Crown tip → 0/The Shallows/safe', (() => {
+    const p = CHART.pointAtWeight(0, 0.9);
+    const li = layerInfoAt(p.x, p.z);
+    return li && li.layer === 0 && li.name === 'The Shallows' && li.safe === true;
+  })());
+  ok('[B6] layerInfoAt: center → 14', layerInfoAt(0, 0) && layerInfoAt(0, 0).layer === 14);
+  ok('[B7] layerInfoAt: outside → null', layerInfoAt(0, -R * 1.2) === null);
+
+  // ---- [C] rendering, fog and pixel probes ----
+  localStorage.removeItem('td_fog_v4');
+  const stage = document.getElementById('stage');
+  const cv = document.createElement('canvas');
+  cv.style.cssText = 'position:absolute;inset:0;width:100%;height:100%';
+  stage.appendChild(cv);
+  const revealStub = { checked: false, onchange: null };
+  const spawn = CHART.pointAtWeight(0, 0.94); // Crown spawn weight → layer 0 tip
+  const api = createMap(
+    { ov: stage, cv, revealIn: revealStub, zoomVal: { textContent: '' }, zin: { onclick: null }, zout: { onclick: null }, closeBtn: { onclick: null } },
+    () => ({ px: spawn.x, pz: spawn.z, faction: 0, ships: [] }),
+    null,
+  );
+  const kFit = Math.min((1280 - 2 * V.PAD) / (V.BX1 - V.BX0), (800 - 2 * V.PAD) / (V.BZ1 - V.BZ0));
+  const S = (x, z) => [640 + (x - V.CX) * kFit, 400 + (z - V.CZ) * kFit]; // pan=0, zoom=1
+  const c2 = cv.getContext('2d');
+  const probe = (x, y, r = 2) => { // x,y in CSS px; canvas backing store is ×DPR
+    const d = c2.getImageData(Math.round(x * DPR) - r, Math.round(y * DPR) - r, 2 * r + 1, 2 * r + 1).data;
+    let Rr = 0, G = 0, B = 0, n = 0;
+    for (let i = 0; i < d.length; i += 4) { Rr += d[i]; G += d[i + 1]; B += d[i + 2]; n++; }
+    return [Rr / n, G / n, B / n];
+  };
+
+  api.toggle();           // open → fog everywhere (fresh storage)
+  api.update();
+  // probe unexplored water away from the player dot / labels / islands
+  const [psx, psy] = S(spawn.x, spawn.z);
+  const [fwx, fwy] = S(300000, 100000);
+  const fogged = probe(fwx, fwy);
+  ok('[C1] fog covers unexplored water', fogged[1] < 22 && fogged[2] < 34,
+     `rgb=${fogged.map((v) => v.toFixed(0))}`);
+
+  api.revealAt(spawn.x, spawn.z);
+  revealStub.checked = true; revealStub.onchange();  // reveal-all for accent probes
+  api.update();
+
+  // green safe-line accent: inland edge of the Crown tip, away from labels
+  const [glx, gly] = S(80000, -0.75 * R);
+  const gl = probe(glx, gly, 1);
+  ok('[C2] green safe line at layer-0 inland edge', gl[1] > gl[0] + 40 && gl[1] > gl[2] + 40,
+     `rgb=${gl.map((v) => v.toFixed(0))}`);
+
+  // home island sand pixel
+  const home = CHART.ISLANDS[0];
+  const [hix, hiy] = S(home.x, home.z);
+  // probe off-centre: the player ship spawns AT Crownhold and its gold dot
+  // (16px) covers the island middle — correct behaviour, probe beside it.
+  const sand = probe(hix + 15, hiy - 10, 1);
+  ok(`[C3] home island sand pixel (${home.name})`, sand[0] > 140 && sand[1] > 110 && sand[2] < sand[0],
+     `rgb=${sand.map((v) => v.toFixed(0))}`);
+
+  // fog persists + lifts around the ship when zoomed in (cell ≈ 41px at 43×)
+  revealStub.checked = false; revealStub.onchange();
+  api.update();
+  const dbl = new MouseEvent('dblclick', { clientX: psx, clientY: psy, bubbles: true });
+  for (let i = 0; i < 8; i++) cv.dispatchEvent(dbl); // ×1.6 each → ≈43×, anchored on ship
+  api.revealAt(spawn.x, spawn.z);
+  api.update();
+  // probe 40px below the ship: inside the 2km reveal, clear of the player dot
+  const lifted = probe(psx, psy + 40, 2);
+  const stillFogged = probe(psx + 300, psy, 3); // ≈11km away at 43× → still fogged
+  ok('[C4] revealAt lifts fog around the ship', lifted[1] > 25 && lifted[2] > 25,
+     `rgb=${lifted.map((v) => v.toFixed(0))}`);
+  ok('[C5] fog remains far from the ship', stillFogged[1] < 22 && stillFogged[2] < 34,
+     `rgb=${stillFogged.map((v) => v.toFixed(0))}`);
+
+  api.close();
+  const saved = localStorage.getItem('td_fog_v4');
+  ok('[C6] fog persisted to localStorage (td_fog_v4)', !!saved && saved.length > 100,
+     saved ? `${saved.length} chars` : 'missing');
+
+  // zoom label formatting (HUD-visible side effect)
+  ok('[C7] chart opens/closes via toggle contract', api.isOpen() === false);
+}
+</script>
+</body>
+</html>
