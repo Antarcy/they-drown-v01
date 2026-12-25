@@ -26,6 +26,12 @@
   #warrow{display:inline-block;transition:transform .5s;color:#9ecbff;font-size:15px}
   #zone{margin-top:8px;background:#00000077;border:1px solid #ffffff2a;border-radius:8px;padding:6px 12px;font-size:12px}
   #bl{bottom:14px;left:16px;font-size:12px;opacity:.8;background:#00000066;border-radius:8px;padding:6px 10px}
+  /* M6 ship yard + quest log buttons (bottom-left, above the key-hint bar) */
+  #yardBtn,#questBtn{position:fixed;bottom:52px;z-index:7;width:34px;height:34px;border-radius:50%;border:1px solid #ffffff2a;background:#00000077;color:#e8eef5;font-size:15px;cursor:pointer;line-height:1}
+  #yardBtn{left:16px}
+  #questBtn{left:56px}
+  #yardBtn:hover,#questBtn:hover{background:#000000bb}
+  #yardBtn.off{opacity:.45} /* not docked — panel refuses to open (toast instead) */
   #toasts{bottom:70px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:6px;align-items:center}
   .toast{background:#000000aa;border:1px solid #c9a22766;color:#ffe9a8;padding:7px 16px;border-radius:16px;font-size:13px;animation:tfade 4s forwards}
   @keyframes tfade{0%{opacity:0;translate:0 8px}8%{opacity:1;translate:0 0}80%{opacity:1}100%{opacity:0}}
@@ -196,7 +202,9 @@
   <span id="wchip">— <span id="warrow">➤</span> <span id="wspd"></span></span>
   <div id="zone">—</div>
 </div>
-<div class="hud" id="bl">W/S throttle · A/D helm · SPACE/CLICK fire · 1-5 skills · M map</div>
+<div class="hud" id="bl">W/S throttle · A/D helm · SPACE/CLICK fire · 1-5 skills · M map · B ship yard · J quests</div>
+<button id="questBtn" title="Quest log (J)">⚑</button>
+<button id="yardBtn" title="Ship yard (B) — docked only">⚓</button>
 <div id="xh"><i id="xi"></i></div>
 <div id="badge" class="safe">SAFE</div>
 <div id="insp"></div>

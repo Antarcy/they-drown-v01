@@ -138,8 +138,34 @@ export function chunkKey(x, z) {
   return Math.floor(x / MAP.CHUNK) + ',' + Math.floor(z / MAP.CHUNK);
 }
 
-// XP curve: level n needs n*100 xp total per level
-export function xpForLevel(lv) { return lv * lv * 100; }
+// ============================================================
+// XP CURVE (M6, SPEC §6.4): xpToNext(lv) = XP needed to go from lv to lv+1.
+// xpForLevel(lv) = cumulative XP to REACH level lv = sum of xpToNext(1..lv-1).
+// (The client XP bar uses xpForLevel(myLv) / xpForLevel(myLv+1) — keep both.)
+// Level cap is 50 (enforced server-side in gainXp).
+// ============================================================
+export function xpToNext(lv) { return Math.round(100 * Math.pow(lv, 2.2)); }
+export function xpForLevel(lv) {
+  let s = 0;
+  for (let i = 1; i < lv; i++) s += xpToNext(i);
+  return s;
+}
+
+// ============================================================
+// SHIP YARD (M6, SPEC §6.4): 5 upgrade tracks, each level 0-5.
+// upgradeCost(L) = gold to go from level L to L+1 (150, 285, 542, 1029, 1955).
+// Effects (applied server-side, see server/progression.js):
+//   hull → max HP 100+15/lv · sails → speed ×(1+0.05·lv) · cannons → dmg ×(1+0.08·lv)
+//   hold → cargo cap 20+5/lv · crew → repair heal ×(1+0.25·lv), +0.2 HP/s regen per lv
+// ============================================================
+export const UPGRADES = [
+  { id: 'hull',    name: 'Hull',    icon: '🛡️', desc: 'Reinforced planking — +15 max hull HP per level.',        max: 5 },
+  { id: 'sails',   name: 'Sails',   icon: '⛵', desc: 'Better canvas and rigging — +5% sailing speed per level.', max: 5 },
+  { id: 'cannons', name: 'Cannons', icon: '💥', desc: 'Heavier shot and tuned carriages — +8% cannon damage per level.', max: 5 },
+  { id: 'hold',    name: 'Hold',    icon: '📦', desc: 'Expanded cargo hold — +5 boxes of capacity per level.',    max: 5 },
+  { id: 'crew',    name: 'Crew',    icon: '🧭', desc: 'Seasoned hands — +25% repair and +0.2 HP/s regen per level.', max: 5 },
+];
+export function upgradeCost(L) { return Math.round(150 * Math.pow(1.9, L)); }
 
 // Broadside cannons: fire only from the sides, in a cone around the beam
 // normal. cone = half-angle (deg) from the side normal; range in meters.

@@ -13,6 +13,8 @@ import { createWeather } from './weather.js';
 import { sound } from './sound.js';
 import { createMap } from './map.js';
 import { createTradePanel } from './trade.js';
+import { createShipyardPanel } from './shipyard.js';
+import { createQuestLog } from './questlog.js';
 import { apiLogin, apiRegister, apiLogout, apiMe, apiTicket, apiDiscordStart } from './auth.js';
 
 // ---------- settings (persisted) ----------
@@ -255,6 +257,10 @@ let perfT = 0;
 let ws = null, myId = -1, myFaction = 0, myLv = 1, myXp = 0, myLoot = 0, myHp = 100, isAdmin = false;
 // trade economy state — mirrored from the authoritative snapshot (co / cg / dk)
 let myCoins = 0, myCargo = [], lastLy = -999, inSanctNow = false, sanctInit = false;
+// M6 ship-yard levels [hull,sails,cannons,hold,crew] — mirrored from snap.up
+// (missing/garbage `up` degrades to all-zero). Panels are created below; the
+// let-declarations live here so updQuest() (called before creation) can guard.
+let myUp = [0, 0, 0, 0, 0], questUI = null, shipyardUI = null;
 let myShip = null, snapPx = 0, snapPz = 0, haveSnap = false, spawned = false;
 let myWake = null, tGlobal = 0;
 let weatherNow = { state: 'BREEZE', wd: 0, ws: 9, amp: 1, fog: 0.35, shadow: 450, vis: 750, sun: 1 };
@@ -352,6 +358,7 @@ function updQuest() {
   questEl.style.display = 'block';
   questEl.innerHTML = `<div class="qhead">⚑ VOYAGE ${myQIdx + 1} / ${QUESTS.length}</div>` +
     `<div class="qtitle">${q.title}</div><div class="qdesc">${desc}</div>`;
+  if (questUI) questUI.update(myQIdx, myQProg); // quest log panel (J) mirrors the same state
 }
 updQuest(); updSkillbar(); // initial paint before the first snapshot
 
@@ -395,14 +402,33 @@ cargoEl.innerHTML = `<span class="pill" id="cargoHold">Hold 0/${CARGO_CAP}</span
 document.body.appendChild(cargoEl);
 const cargoHoldEl = cargoEl.querySelector('#cargoHold');
 const cargoCoinsEl = cargoEl.querySelector('#cargoCoins');
+// M6: the hold upgrade (snap.up[3]) raises the cargo cap — 20 + 5/level
+// (server: cargoCapOf in server/progression.js). Keep the two in sync.
+function holdCap() {
+  const lv = Number.isFinite(+myUp[3]) ? Math.max(0, Math.min(5, Math.round(+myUp[3]))) : 0;
+  return CARGO_CAP + 5 * lv;
+}
 function updCargoHud() {
   const used = myCargo.reduce((a, p) => a + p[1], 0);
-  cargoHoldEl.textContent = `Hold ${used}/${CARGO_CAP}`;
-  cargoHoldEl.classList.toggle('full', used >= CARGO_CAP); // red when the hold is full
+  cargoHoldEl.textContent = `Hold ${used}/${holdCap()}`;
+  cargoHoldEl.classList.toggle('full', used >= holdCap()); // red when the hold is full
   cargoCoinsEl.textContent = '⛁ ' + myCoins;
 }
 
 const tradeUI = createTradePanel({ send }); // docked-at-island buy/sell panel (js/trade.js)
+// M6 panels: ship yard (B, docked-only) + quest log (J). Buttons live in
+// index.html; keys are bound below. Both degrade gracefully when the server
+// sends no `up` / `prices` yet (all-zero levels, static baseline prices).
+shipyardUI = createShipyardPanel({ send, toast });
+questUI = createQuestLog();
+document.getElementById('yardBtn').addEventListener('click', () => shipyardUI.toggle());
+document.getElementById('questBtn').addEventListener('click', () => questUI.toggle());
+addEventListener('keydown', (e) => {
+  if (!myShip) return; // in-game only — same guard as the map (M)
+  if (e.code === 'KeyB') shipyardUI.toggle();
+  else if (e.code === 'KeyJ') questUI.toggle();
+  else if (e.code === 'Escape') { shipyardUI.close(); questUI.close(); }
+});
 // Block the browser context menu (capture phase) so a held right-button drag is never
 // hijacked by the OS menu — that "mouse stuck" feeling. Still allow it on inputs/textareas
 // (right-click paste) and links (open-in-new-tab) so normal browser UX isn't broken.
@@ -728,18 +754,29 @@ function onMsg(m) {
     for (const s of m.s) { seen.add(s.i); entsInfo[s.i] = s; ships.snap(s.i, s.x, s.z, s.h, s.f, s.lv, s.ty, s.n, s.sp, s.hp, s.hm); }
     for (const id of [...ships.map.keys()]) if (!seen.has(id) && id !== myId) ships.remove(id);
     updateEliteTags(m.s); // gold elite name tags for micro-bosses (el/en)
-    if (m.hp !== undefined) { myHp = m.hp; document.getElementById('hp').style.width = Math.max(0, myHp) + '%'; }
+    // M6: hull upgrades raise max HP above 100 (server: maxHpOf = 100 + 15·hullLv;
+    // the snapshot sends current hp only) — scale the bar against the real max.
+    if (m.hp !== undefined) { myHp = m.hp; const hpMax = 100 + 15 * (Number.isFinite(+myUp[0]) ? Math.max(0, Math.min(5, Math.round(+myUp[0]))) : 0); document.getElementById('hp').style.width = Math.max(0, Math.min(100, (myHp / hpMax) * 100)) + '%'; }
     if (typeof m.xp === 'number') myXp = m.xp; // XP bar + gold track live off the authoritative snapshot (Deep QC M17/M18)
     if (typeof m.loot === 'number') myLoot = m.loot;
     // skill bar / quest / auto-attack state mirrored from the authoritative snapshot
     if (typeof m.au === 'number') autoOn = m.au === 1;
     if (Array.isArray(m.q) && (m.q[0] !== myQIdx || m.q[1] !== myQProg)) { myQIdx = m.q[0]; myQProg = m.q[1]; updQuest(); }
     if (m.sk) skillCd = m.sk;
-    // --- trade economy + zone title cards (snap: co, cg, dk, ly) ---
+    // --- trade economy + zone title cards (snap: co, cg, dk, ly, up) ---
     if (typeof m.co === 'number') myCoins = m.co;
     if (Array.isArray(m.cg)) myCargo = m.cg.filter((p) => p[1] > 0);
+    // M6 ship-yard levels [hull,sails,cannons,hold,crew] — always sent by the
+    // server; missing/garbage degrades to all-zero (graceful per M6-PLAN).
+    if (Array.isArray(m.up)) myUp = [0, 1, 2, 3, 4].map((i) => {
+      const v = +m.up[i];
+      return Number.isFinite(v) ? Math.max(0, Math.min(5, Math.round(v))) : 0;
+    });
     updCargoHud();
-    if (typeof m.dk === 'number') tradeUI.update(m.dk, myCoins, myCargo);
+    if (typeof m.dk === 'number') {
+      tradeUI.update(m.dk, myCoins, myCargo, myUp);
+      shipyardUI.update(m.dk, myCoins, myUp);
+    }
     if (typeof m.ly === 'number' && m.ly !== lastLy) {
       const first = lastLy === -999; // no card on the spawn frame
       lastLy = m.ly;
@@ -853,6 +890,12 @@ function onEv(e) {
     updQuest(); updSkillbar();
   }
   else if (e.k === 'quest') { myQIdx = e.qIdx; myQProg = e.qProg; updQuest(); }
+  // M6 ship yard: {k:'upg', up, lv, m} — toast + flash the track row (levels
+  // themselves arrive with the next snapshot's `up` array).
+  else if (e.k === 'upg') { toast('⚓ ' + (typeof e.m === 'string' && e.m ? e.m : 'Ship upgraded.')); if (shipyardUI) shipyardUI.flash(e); }
+  // M6 supply/demand: {k:'prices', p:[[g,buy,sell,stock],…]} for the docked
+  // island. No feed yet → trade.js keeps the static baseline (graceful).
+  else if (e.k === 'prices') { tradeUI.setPrices(e.p); }
   else if (e.k === 'broadside') { toast('💥 Broadside! ' + e.hit + ' target' + (e.hit === 1 ? '' : 's') + ' hit', 1800); sound.cannonSmall(0.5); }
   else if (e.k === 'repaired') { toast('🔧 Hull patched to ' + e.hp + '%', 1800); }
   else if (e.k === 'boost') { toast('⛵ Full sail — +40% speed for 6s', 1800); }
@@ -1104,6 +1147,9 @@ if (location.search.includes('devui')) {
       const used = cg.reduce((a, p) => a + p[1], 0);
       if (used < 20) cg[0][1] = Math.min(20, cg[0][1] + (20 - used));
     }
+    // M6: fake supply/demand feed while docked at island 0 (goods 0-3, the
+    // Shallows tier). Stock 82/121 → ▲/▼ arrows vs the static baseline; 100 → —.
+    if (dk === 0) onMsg({ t: 'ev', e: { k: 'prices', p: [[0, 11, 13, 82], [1, 14, 16, 100], [2, 8, 9, 121], [3, 19, 22, 100]] } });
     // repeating sanctuary excursion: home island 0 sits at (0,-7380); SAFE_R = 900
     const t2 = tick % 200;
     const inSanc = t2 >= 5 && t2 < 95; // first window opens ~1 s after load
@@ -1114,7 +1160,7 @@ if (location.search.includes('devui')) {
       if (t && t !== lastCardLogged) { lastCardLogged = t; devNote('card: ' + t); }
     }
     onMsg({ t: 'snap', px, pz, h: 0, sp: 0, hp: 100, xp: 2600, loot: co, au: 1, q: [1, 0], sk: {},
-      ly, co, cg: cg.filter((p) => p[1] > 0), dk,
+      ly, co, cg: cg.filter((p) => p[1] > 0), dk, up: [1, 0, 2, 0, 0], // M6: fake ship-yard levels
       s: [{ i: -3, x: px + 40, z: pz + 60, h: 1, f: 1, lv: 9, ty: 2, n: 'Privateer', sp: 0, hp: 80, hm: 100, el: 1, en: 'Elite Privateer Vex' }] });
   }, 200);
 }
@@ -1124,13 +1170,18 @@ if (location.search.includes('devui')) {
 // an old server's 403/404 on /api/login) fall back to POST /api/register.
 // If the auth API is unreachable or missing, throw — the caller shows a
 // visible message on the overlay and the page stays alive (no crash, no hang).
+// ?probeUser=NAME overrides the captain (M6 probe hook): a fresh name registers
+// a fresh character, which spawns docked at its home port (deterministic for
+// ship-yard / trade-panel screenshots — saved characters may sit anywhere).
+const probeUserM = location.search.match(/probeUser=([A-Za-z0-9_]{1,16})/);
+const probeUser = probeUserM ? probeUserM[1] : 'DeepTester';
 async function devAutoAuth() {
   try {
-    return await apiLogin('DeepTester', 'deeptest123');
+    return await apiLogin(probeUser, 'deeptest123');
   } catch (e1) {
     if (e1.status === 401 || e1.status === 403 || e1.status === 404) {
       try {
-        return await apiRegister('DeepTester', 'deeptest@local.dev', 'deeptest123');
+        return await apiRegister(probeUser, probeUser.toLowerCase() + '@local.dev', 'deeptest123');
       } catch (e2) {
         if (e2.status === 401 || e2.status === 403 || e2.status === 404) {
           const err = new Error('the auth API is not available on this server (login → ' + e1.status + ', register → ' + e2.status + ')');

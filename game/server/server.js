@@ -6,11 +6,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { WebSocketServer } from 'ws';
-import { MAP, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, distToHome, xpForLevel, rocks, CANNONS, effFromCos, LAYERS, layerAt, isSafe, QUESTS, SKILLS, cannonCount, DEFAULT_CANNON, GOODS, CARGO_CAP, buyPrice, sellPrice, inSanctuary, reefBlock } from '../shared/world.js';
+import { MAP, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, distToHome, xpForLevel, UPGRADES, upgradeCost, rocks, CANNONS, effFromCos, LAYERS, layerAt, isSafe, QUESTS, SKILLS, cannonCount, DEFAULT_CANNON, GOODS, buyPrice, sellPrice, inSanctuary, reefBlock } from '../shared/world.js';
 // M3a accounts (SPEC §9.1, D-006/D-007): all account logic lives in auth.js
 import { handleAuthApi, handleAccountLogin, AUTH_PATHS, consumeTicket, getAccountById, TICKET_TTL_MS } from './auth.js';
 // M5 streaming: uniform spatial hash grid for interest queries (snapshots + events)
 import { SpatialGrid } from './spatial.js';
+// M6 progression: upgrade effects + supply/demand stock + persistence helpers
+import { UPGRADE_ORDER, EFFECTS, maxHpOf, speedMultOf, dmgMultOf, cargoCapOf, repairMultOf, regenPerSecOf, STOCK, getStock, demandFactor, adjustStock, driftStocks, pricePack, parseCargo, parseUpgrades } from './progression.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const GAME = path.join(ROOT, '..');
@@ -45,6 +47,12 @@ if (db) {
   db.exec(`CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, account_id INTEGER, created_at INTEGER, expires_at INTEGER, revoked INTEGER DEFAULT 0);`);
   db.exec(`CREATE TABLE IF NOT EXISTS tickets(token_hash TEXT PRIMARY KEY, account_id INTEGER, expires_at INTEGER, used INTEGER DEFAULT 0);`);
   console.log('[db] accounts schema OK (M3a)');
+  // ---------- M6 progression migration (idempotent, PRAGMA table_info pattern) ----------
+  // coins / cargo (JSON) / upgrades (JSON [hull,sails,cannons,hold,crew]) on players.
+  if (!cols.some((c) => c.name === 'coins')) db.exec(`ALTER TABLE players ADD COLUMN coins INT`);
+  if (!cols.some((c) => c.name === 'cargo')) db.exec(`ALTER TABLE players ADD COLUMN cargo TEXT`);
+  if (!cols.some((c) => c.name === 'upgrades')) db.exec(`ALTER TABLE players ADD COLUMN upgrades TEXT`);
+  console.log('[db] progression schema OK (M6)');
 }
 const memPlayers = new Map();
 const memInv = new Map();
@@ -54,10 +62,12 @@ const save = (p) => {
     // M3a: characters are bound to an account. The upsert only updates a row
     // owned by the SAME account (NULL-safe IS) — it can never overwrite an
     // orphaned (account_id NULL) or another account's character.
-    db.prepare(`INSERT INTO players(name,faction,x,z,level,xp,loot,admin,last,account_id) VALUES(?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(name) DO UPDATE SET faction=excluded.faction,x=excluded.x,z=excluded.z,level=excluded.level,xp=excluded.xp,loot=excluded.loot,admin=excluded.admin,last=excluded.last
+    // M6: coins / cargo / upgrades are written on every save (immediate saves on
+    // buy/sell/upgrade/quest-reward/loot change + the 5 s periodic save).
+    db.prepare(`INSERT INTO players(name,faction,x,z,level,xp,loot,admin,last,account_id,coins,cargo,upgrades) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(name) DO UPDATE SET faction=excluded.faction,x=excluded.x,z=excluded.z,level=excluded.level,xp=excluded.xp,loot=excluded.loot,admin=excluded.admin,last=excluded.last,coins=excluded.coins,cargo=excluded.cargo,upgrades=excluded.upgrades
       WHERE players.account_id IS excluded.account_id`)
-      .run(p.name, p.faction, p.x, p.z, p.lv, p.xp, p.loot, p.admin ? 1 : 0, p.last, p.accountId ?? null);
+      .run(p.name, p.faction, p.x, p.z, p.lv, p.xp, p.loot, p.admin ? 1 : 0, p.last, p.accountId ?? null, p.coins ?? 200, JSON.stringify(p.cargo || {}), JSON.stringify(p.up || [0, 0, 0, 0, 0]));
   } else memPlayers.set(p.name, { ...p });
 };
 // M3a: load a character ONLY if it belongs to this account (name-only rows are
@@ -65,7 +75,9 @@ const save = (p) => {
 const loadForAccount = (name, accountId) => {
   if (!db) return null;
   const r = db.prepare(`SELECT * FROM players WHERE name=? AND account_id=?`).get(name, accountId);
-  if (r) return { name: r.name, faction: r.faction, x: r.x, z: r.z, lv: r.level, xp: r.xp, loot: r.loot, admin: !!r.admin };
+  if (r) return { name: r.name, faction: r.faction, x: r.x, z: r.z, lv: r.level, xp: r.xp, loot: r.loot, admin: !!r.admin,
+    // M6: defaults for NULL/missing (legacy rows): coins 200, cargo {}, upgrades [0,0,0,0,0]
+    coins: r.coins ?? 200, cargo: parseCargo(r.cargo), up: parseUpgrades(r.upgrades) };
   return null;
 };
 // M3a: pick a character name not taken by any row (orphans included). Only
@@ -80,7 +92,8 @@ const freeName = (name) => {
 const load = (name) => {
   if (db) {
     const r = db.prepare(`SELECT * FROM players WHERE name=?`).get(name);
-    if (r) return { name: r.name, faction: r.faction, x: r.x, z: r.z, lv: r.level, xp: r.xp, loot: r.loot, admin: !!r.admin };
+    if (r) return { name: r.name, faction: r.faction, x: r.x, z: r.z, lv: r.level, xp: r.xp, loot: r.loot, admin: !!r.admin,
+      coins: r.coins ?? 200, cargo: parseCargo(r.cargo), up: parseUpgrades(r.upgrades) };
   }
   return memPlayers.get(name) || null;
 };
@@ -378,6 +391,8 @@ wss.on('connection', (ws, req) => {
     qIdx: 0, qProg: 0, auto: true, skillCd: {}, boostUntil: 0,
     // economy: coins + cargo hold + docked-island index (-1 = not docked)
     coins: 200, cargo: {}, dk: -1, reefMsgAt: 0,
+    // M6 ship yard: upgrade levels [hull,sails,cannons,hold,crew] + price-feed state
+    up: [0, 0, 0, 0, 0], lastDk: -1, pricesAt: 0, pricesDirty: false,
     // M3a: account binding
     accountId: acct.id, captain: acct.captain,
   };
@@ -399,7 +414,7 @@ wss.on('connection', (ws, req) => {
       p.name = acct.captain;
       p.faction = [0, 1, 2].includes(m.faction) ? m.faction : 0;
       const old = loadForAccount(p.name, acct.id);
-      if (old) { Object.assign(p, { faction: old.faction ?? p.faction, x: old.x, z: old.z, lv: old.lv, xp: old.xp, loot: old.loot, admin: old.admin }); }
+      if (old) { Object.assign(p, { faction: old.faction ?? p.faction, x: old.x, z: old.z, lv: old.lv, xp: old.xp, loot: old.loot, admin: old.admin, coins: old.coins, cargo: old.cargo, up: old.up }); }
       else {
         // fresh character for this account — never claim orphaned name-only rows
         p.name = freeName(p.name);
@@ -422,6 +437,7 @@ wss.on('connection', (ws, req) => {
     else if (m.t === 'auto') { p.auto = !!m.on; }
     else if (m.t === 'buy') { tryBuy(p, m); }
     else if (m.t === 'sell') { trySell(p, m); }
+    else if (m.t === 'upgrade') { tryUpgrade(p, m.up); }
   });
   ws.on('close', () => { players.delete(p.id); if (p.name) save(p); });
 });
@@ -432,8 +448,21 @@ function wPack() {
   return { state: weather.state, wd: weather.wd, ws: weather.ws, amp: c.amp, fog: c.fog, shadow: c.shadow, vis: c.vis, sun: c.sun };
 }
 
-// ---------- trade economy (dock-gated buy/sell) ----------
+// ---------- trade economy (dock-gated buy/sell + M6 supply/demand) ----------
+// Prices scale by the island's demand factor f (see progression.js): scarce =
+// dearer to buy AND better to sell, glut = cheaper both ways. Stock moves with
+// every trade and drifts back toward the baseline over time.
 function cargoUsed(p) { let n = 0; for (const k in p.cargo) n += p.cargo[k]; return n; }
+function tradePrice(p, g, isl, side) {
+  const f = demandFactor(getStock(p.dk, g));
+  return Math.round((side === 'buy' ? buyPrice(g, isl) : sellPrice(g, isl.zone)) * f);
+}
+function sendPrices(p) {
+  if (p.dk < 0) return;
+  send(p, { t: 'ev', e: { k: 'prices', p: pricePack(p.dk) } });
+  p.pricesAt = Date.now();
+  p.pricesDirty = false;
+}
 function tryBuy(p, m) {
   const g = Math.floor(+m.g), q = Math.floor(+m.q);
   const good = GOODS.find((x) => x.id === g);
@@ -441,12 +470,16 @@ function tryBuy(p, m) {
   const isl = p.dk >= 0 ? ISLANDS[p.dk] : null;
   if (!isl) return send(p, { t: 'ev', e: { k: 'msg', m: 'You must be docked at an island to trade.' } });
   if (!isl.goods.includes(g)) return send(p, { t: 'ev', e: { k: 'msg', m: isl.name + ' does not trade in that good.' } });
-  const cost = buyPrice(g, isl) * q;
-  if (cargoUsed(p) + q > CARGO_CAP) return send(p, { t: 'ev', e: { k: 'msg', m: 'Your hold is full (' + CARGO_CAP + ' boxes).' } });
+  const cost = tradePrice(p, g, isl, 'buy') * q;
+  const cap = cargoCapOf(p.up); // M6: hold upgrade raises the cap (20 + 5/lv)
+  if (cargoUsed(p) + q > cap) return send(p, { t: 'ev', e: { k: 'msg', m: 'Your hold is full (' + cap + ' boxes).' } });
   if (cost > p.coins) return send(p, { t: 'ev', e: { k: 'msg', m: 'Not enough coins (' + cost + ' needed).' } });
   p.coins -= cost;
   p.cargo[g] = (p.cargo[g] || 0) + q;
+  adjustStock(p.dk, g, -q); // M6: buying drains local stock → prices rise
+  p.pricesDirty = true;
   send(p, { t: 'ev', e: { k: 'msg', m: 'Bought ' + q + '× ' + good.name + ' for ' + cost + ' coins.' } });
+  save(p); // SPEC §11: money/item changes save immediately
 }
 function trySell(p, m) {
   const g = Math.floor(+m.g), q = Math.floor(+m.q);
@@ -455,11 +488,32 @@ function trySell(p, m) {
   const isl = p.dk >= 0 ? ISLANDS[p.dk] : null;
   if (!isl) return send(p, { t: 'ev', e: { k: 'msg', m: 'You must be docked at an island to trade.' } });
   if ((p.cargo[g] || 0) < q) return send(p, { t: 'ev', e: { k: 'msg', m: 'You do not have ' + q + '× ' + good.name + ' to sell.' } });
-  const rev = sellPrice(g, isl.zone) * q;
+  const rev = tradePrice(p, g, isl, 'sell') * q;
   p.cargo[g] -= q;
   if (p.cargo[g] <= 0) delete p.cargo[g];
   p.coins += rev;
+  adjustStock(p.dk, g, +q); // M6: selling gluts local stock → prices fall
+  p.pricesDirty = true;
   send(p, { t: 'ev', e: { k: 'msg', m: 'Sold ' + q + '× ' + good.name + ' for ' + rev + ' coins.' } });
+  save(p); // SPEC §11: money/item changes save immediately
+}
+
+// ---------- M6 ship yard (docked, gold-gated, level-capped upgrades) ----------
+function tryUpgrade(p, upId) {
+  const def = UPGRADES.find((u) => u.id === upId);
+  if (!def) return send(p, { t: 'ev', e: { k: 'msg', m: 'Unknown upgrade.' } });
+  if (p.dk < 0) return send(p, { t: 'ev', e: { k: 'msg', m: 'You must be docked at an island to upgrade your ship.' } });
+  const idx = UPGRADE_ORDER.indexOf(upId);
+  const lv = p.up[idx];
+  if (lv >= def.max) return send(p, { t: 'ev', e: { k: 'msg', m: def.name + ' is already at maximum level.' } });
+  const cost = upgradeCost(lv);
+  if (p.coins < cost) return send(p, { t: 'ev', e: { k: 'msg', m: 'Not enough coins (' + cost + ' needed).' } });
+  p.coins -= cost;
+  p.up[idx] = lv + 1;
+  // hull: clamp current hp up toward the new max (the extra plating is fitted now)
+  if (upId === 'hull') p.hp = Math.min(maxHpOf(p.up), p.hp + EFFECTS.hullHpPerLv);
+  send(p, { t: 'ev', e: { k: 'upg', up: upId, lv: lv + 1, m: def.name + ' upgraded to level ' + (lv + 1) + '.' } });
+  save(p); // SPEC §11: money/item changes save immediately
 }
 
 // ---------- combat ----------
@@ -487,7 +541,8 @@ function tryFire(p, dx, dz, side, cannonIdx) {
   const coneRad = c.cone * Math.PI / 180;
   if (Math.acos(Math.max(-1, Math.min(1, dx * nx + dz * nz))) > coneRad) return;
   p.lastFireC[cIdx] = now;
-  const dmg = c.dmg + p.lv * 0.8;
+  // M6: cannons upgrade scales damage (×1 at level 0 — M4 semantics unchanged)
+  const dmg = (c.dmg + p.lv * 0.8) * dmgMultOf(p.up);
   // hit test: enemies inside the cone AND inside the cannon range
   const hitTest = (e, isPve) => {
     if (e.faction === p.faction) return;
@@ -520,6 +575,7 @@ function damage(e, dmg, from) {
         gainXp(from, 40 + e.lv * 25);
         from.loot += g;
         send(from, { t: 'ev', e: { k: 'loot', g } });
+        save(from); // SPEC §11: loot change saves immediately
         questKill(from, e);
       }
     } else {
@@ -533,6 +589,7 @@ function damage(e, dmg, from) {
       e.x = isl.x * 0.965; e.z = isl.z * 0.965; e.hp = 100; e.sp = 0;
       e.vx = 0; e.vz = 0; // S5: clear leeway velocity on respawn
       e.loot = Math.round(e.loot * 0.7);
+      save(e); // SPEC §11: loot change saves immediately
       broadcastEv({ k: 'sink', x: sinkX, z: sinkZ });
       send(e, { t: 'ev', e: { k: 'sunk', m: 'You were sunk! Lost 30% of your loot.' } });
     }
@@ -540,7 +597,8 @@ function damage(e, dmg, from) {
 }
 function gainXp(p, n) {
   p.xp += n;
-  while (p.xp >= xpForLevel(p.lv + 1) && p.lv < 30) {
+  // M6: curve xpToNext(lv)=round(100·lv^2.2), cumulative xpForLevel; cap 50
+  while (p.xp >= xpForLevel(p.lv + 1) && p.lv < 50) {
     p.lv++;
     send(p, { t: 'ev', e: { k: 'lvl', lv: p.lv, xp: p.xp, m: p.lv === MAP.BEGINNER_LV ? 'Level 10 — a seasoned sailor! The reef openings lead to deeper waters.' : 'Level up! Now ' + p.lv } });
   }
@@ -576,15 +634,17 @@ function useSkill(p, id) {
       const fx = Math.sin(p.h), fz = Math.cos(p.h);
       const rel = Math.abs((ex * fz - ez * fx) / d); // |sin| to beam axis
       if (rel > 0.7) continue; // ~44° each side of the beam
-      damage(e, cannon.dmg * 1.5 + p.lv, p);
+      damage(e, (cannon.dmg * 1.5 + p.lv) * dmgMultOf(p.up), p); // M6: cannons upgrade applies
       hit++;
     }
     broadcastEv({ k: 'shot', x: p.x, z: p.z, h: p.h, by: p.name, cn: 'broadside' }, p);
     send(p, { t: 'ev', e: { k: 'broadside', hit } });
   } else if (id === 3) {
-    // Repair: patch 30% of the hull
-    if (p.hp >= 100) { send(p, { t: 'ev', e: { k: 'msg', m: 'Hull is already sound.' } }); return; }
-    p.hp = Math.min(100, p.hp + 30);
+    // Repair: patch 30% of the hull (M6: crew upgrade boosts the heal; hull
+    // upgrade raises the ceiling above the base 100)
+    const hpMax = maxHpOf(p.up);
+    if (p.hp >= hpMax) { send(p, { t: 'ev', e: { k: 'msg', m: 'Hull is already sound.' } }); return; }
+    p.hp = Math.min(hpMax, p.hp + 30 * repairMultOf(p.up));
     send(p, { t: 'ev', e: { k: 'repaired', hp: Math.round(p.hp) } });
   } else if (id === 4) {
     // Full Sail: +40% speed for 6s
@@ -614,6 +674,7 @@ function completeQuest(p) {
   p.qIdx++;
   p.qProg = 0;
   saveQuest(p);
+  save(p); // SPEC §11: quest-reward gold saves immediately
   send(p, { t: 'ev', e: { k: 'questDone', id: q.id, title: q.title, reward: q.reward, qIdx: p.qIdx } });
 }
 function questProgress(p) {
@@ -825,7 +886,7 @@ setInterval(() => {
     // (Deep QC: keeps TEMPEST downwind total ~21 m/s, not ~38).
     const push = 4.5 * down * down * (0.35 + weather.ws / 24);
     p.vx += w.x * push * DT; p.vz += w.z * push * DT;
-    let maxSp = 16 + weather.ws * 0.25;
+    let maxSp = (16 + weather.ws * 0.25) * speedMultOf(p.up); // M6: sails upgrade
     if (Date.now() < p.boostUntil) maxSp *= 1.4; // Full Sail skill
     p.sp = Math.max(-3, Math.min(maxSp, p.sp));
     // helm: way-on gate + weather-helm damp at speed, no reverse flip (players expect D=right)
@@ -852,6 +913,9 @@ setInterval(() => {
       }
     }
     p.x = nx; p.z = nz;
+    // M6 crew: passive hull regen (+0.2 HP/s per crew level), capped at max HP
+    const rg = regenPerSecOf(p.up);
+    if (rg > 0 && p.hp < maxHpOf(p.up)) p.hp = Math.min(maxHpOf(p.up), p.hp + rg * DT);
     // docking: nearest island within r+150 (recomputed every tick)
     p.dk = -1;
     let bestD = 1e9;
@@ -859,6 +923,14 @@ setInterval(() => {
       const isl = ISLANDS[i];
       const d = Math.hypot(isl.x - p.x, isl.z - p.z);
       if (d < isl.r + 150 && d < bestD) { bestD = d; p.dk = i; }
+    }
+    // M6 price feed: send the docked island's prices on dock change, and
+    // throttled (≥1 s) while stock changes from trades
+    if (p.dk !== p.lastDk) {
+      p.lastDk = p.dk;
+      if (p.dk >= 0) sendPrices(p);
+    } else if (p.pricesDirty && p.dk >= 0 && Date.now() - p.pricesAt >= 1000) {
+      sendPrices(p);
     }
     questLayer(p); // main-quest reach-layer objectives
     pveStep(p);
@@ -896,12 +968,14 @@ setInterval(() => {
       const e = c.obj;
       if (Math.hypot(e.x - p.x, e.z - p.z) < 800) ents.push({ i: e.id, x: r1(e.x), z: r1(e.z), h: r2(e.h), sp: r1(e.sp), f: e.faction, lv: e.lv, hp: Math.round(e.hp), hm: e.hpMax, ty: e.modelTy, m: e.monster ? 1 : 0, b: 0, el: 1, en: e.n });
     }
-    send(p, { t: 'snap', s: ents, px: r1(p.x), pz: r1(p.z), h: r2(p.h), sp: r1(p.sp), hp: Math.round(p.hp), xp: p.xp, loot: p.loot, q: [p.qIdx, p.qProg], sk: p.skillCd, au: p.auto ? 1 : 0, ly: layerAt(p.x, p.z), co: p.coins, cg: Object.entries(p.cargo).filter(([, qty]) => qty > 0).map(([g, qty]) => [+g, qty]), dk: p.dk });
+    send(p, { t: 'snap', s: ents, px: r1(p.x), pz: r1(p.z), h: r2(p.h), sp: r1(p.sp), hp: Math.round(p.hp), xp: p.xp, loot: p.loot, q: [p.qIdx, p.qProg], sk: p.skillCd, au: p.auto ? 1 : 0, ly: layerAt(p.x, p.z), co: p.coins, cg: Object.entries(p.cargo).filter(([, qty]) => qty > 0).map(([g, qty]) => [+g, qty]), dk: p.dk, up: p.up }); // M6: up = [hull,sails,cannons,hold,crew], always sent
   }
 }, 1000 / 15);
 
 // weather broadcast 1Hz
 setInterval(() => { for (const p of players.values()) send(p, { t: 'weath', w: wPack() }); }, 1000);
+// M6 supply/demand: stock drifts 1 step per good per 10 s back toward baseline
+setInterval(driftStocks, STOCK.driftMs);
 // persistence 5s
 setInterval(() => { for (const p of players.values()) if (p.name) save(p); }, 5000);
 
