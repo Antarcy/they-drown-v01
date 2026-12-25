@@ -82,5 +82,27 @@ The M2 blocker (name-only identity → account takeover) is closed. Three subage
 - Integration: 8901 restarted on the new auth build (verified `/api/me` 401, `/api/discord/start` 503, `/showroom` 200, schema migrated). Restored four client HTML files (`showroom.html`, `viewer.html`, `test-pirate.html`, `test-sloop.html`) that an external cleanup had deleted. `.gitignore` += `game/dev-mail/`, `game/tools/bots/last-run.json`.
 - Discord login is wired end-to-end but inert until the owner sets `DISCORD_CLIENT_ID`/`DISCORD_CLIENT_SECRET` (D-007).
 
-## Next step — M4: Combat validation (roadmap)
-M3 (accounts) is complete — the identity-takeover blocker is closed and the server is safe to expose to trusted testers. Kraken polish remains deferred by owner. Next per roadmap: M4 combat validation, then the M5 island baker pass.
+### 2026-12-24 (night) — M4: Combat validation COMPLETE (21/21)
+Combat is validated end-to-end by the server. `.dev/m4-combat-test.mjs` drives 3 headless clients (A/B/C) against a live server and asserts **21/21 pass** (port 8903, `ADMIN_TOKEN` env must be set for the contact-damage check):
+
+- **Connect + spawn placement** — all clients join; a faction-1 client spawns at its home island (d=0.1 m).
+- **Cannon rules** — shot outside the beam cone rejected; along-beam accepted; reload window enforced (refire inside rejected, after accepted); reload is **per-cannon** (falconet + carronade fire back-to-back); same-faction shot rejected for damage (no friendly fire), different-faction uses the same damage path as the validated PvE kill.
+- **Sail + quest 0** — A sails out of the sanctuary into layer 1; quest 0 (reach layer 1) completes with a gold reward.
+- **PvE kill chain** — killing an NPC emits a `sink` event with loot > 0; the killer gets a loot event and loot increases; loot is scaled by the layer multiplier (`g = round(baseLoot × LAYERS[layerAt].loot)`); killer gains XP (`40 + lv*25`); the kill advances the kill quest; **attribution** — only the killer gets loot/XP (bystander B unchanged).
+- **NPC + monster damage** — an aggroed NPC shot sends `eshot` to the victim; monster contact sends `mhit` to the victim.
+- **Death + respawn** — player death respawns at the home island with hp=100 and **loot ×0.7** (58 → 41).
+
+Server changes made for M4:
+- **`sink` event now carries `ty` (modelTy)** so clients and the test suite can attribute a wreck to the kind that actually sank — a broadside can finish a different ship than the one the shooter was aiming at.
+- **New admin-only `POST /api/spawn`** (`server.js`, gated by the `x-admin` session token): spawns a specific enemy/monster next to an **online** player. Used by the combat suite to force a deterministic monster-contact (`mhit`) encounter instead of waiting on random layer spawns; also a tool for M9 load tests and QA.
+
+Test-harness fixes found during validation (server-side death/respawn/loot logic was **correct** throughout — the earlier run failures were harness bugs, not server bugs):
+- `killNearestShip` now picks the **nearest weak ship** (hp ≤ 40 within 300 m, score-based acquisition) instead of the first ship in the snapshot.
+- The death check inspects **existing** `sunk` events first (`waitForEvent` only resolves on NEW events).
+- CHECK 11 (loot scaling) verifies against `sink.ty` — the actual sunk NPC — not the targeted one.
+- CHECK 16 (monster contact) **admin-spawns a shark ~15 m off the victim** during the death phase. Random spawns can't be relied on: the pve spawner caps at 5 ships/player and a shark spawned 220–540 m out arrives later than the victim survives. The spawned shark is inside the 22 m contact radius almost immediately, so `monsterHit()` fires (and broadcasts `mhit`) within a tick or two.
+
+Temporary `[diag]`/`[dmg]`/`[shot]` instrumentation was removed from `server.js` after validation (syntax re-checked clean).
+
+## Next step — M5: island baker pass (roadmap)
+M4 (combat) is complete — NPC and player fights are validated by the server, with death, respawn and loot all confirmed. Kraken polish remains deferred by owner. Next per roadmap: the M5 island baker pass (home-port terrain lathe tessellation + normal smoothing flagged as a follow-up in M1), then M9 load-test prep (10k bots need pre-provisioned accounts/tickets — see M3c).

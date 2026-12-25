@@ -300,6 +300,22 @@ async function api(req, res, u) {
     grantInv(b.name, b.item || 'gold', b.qty ?? 0);
     return res.end(JSON.stringify({ ok: true }));
   }
+  // M4 test/QA aid: spawn a specific enemy/monster next to an ONLINE player.
+  // The combat validation suite uses this to force a deterministic monster-contact
+  // (mhit) encounter instead of waiting on random layer spawns (the pve spawner
+  // caps at 5 ships/player and a shark spawned 220-540m out arrives too late).
+  // Also useful for M9 load tests and QA. Admin-only (x-admin session token).
+  if (req.method === 'POST' && p === '/api/spawn') {
+    const b = await readBody(req);
+    const pl = [...players.values()].find((q) => q.name === b.name);
+    if (!pl) { res.writeHead(404); return res.end(JSON.stringify({ ok: false, err: 'player not online' })); }
+    const kindKey = b.kind || 'shark';
+    if (!KINDS[kindKey]) { res.writeHead(400); return res.end(JSON.stringify({ ok: false, err: 'unknown kind' })); }
+    const x = typeof b.x === 'number' ? b.x : pl.x + 40;
+    const z = typeof b.z === 'number' ? b.z : pl.z;
+    const e = spawnEnemy(pl, kindKey, x, z);
+    return res.end(JSON.stringify({ ok: true, id: e.id, kind: e.kind, x: e.x, z: e.z, lv: e.lv }));
+  }
   res.writeHead(404); res.end(JSON.stringify({ ok: false }));
 }
 
@@ -435,8 +451,12 @@ function tryFire(p, dx, dz, side, cannonIdx) {
   // DoS guard: rate-limit fire messages BEFORE any cone/reload work (Deep QC trap 3)
   if (now - (p.lastFireAttempt || 0) < 200) return;
   p.lastFireAttempt = now;
-  const c = CANNONS[[0, 1, 2].includes(cannonIdx) ? cannonIdx : p.cannon] || CANNONS[1];
-  if (now - p.lastFire < c.reload) return; // reload for this cannon
+  const cIdx = [0, 1, 2].includes(cannonIdx) ? cannonIdx : p.cannon;
+  const c = CANNONS[cIdx] || CANNONS[1];
+  // M4 fix: reload is PER-CANNON (was a single shared p.lastFire, so firing one
+  // gun locked out the others). Matches the "reload for this cannon" intent.
+  if (!p.lastFireC) p.lastFireC = {};
+  if (now - (p.lastFireC[cIdx] || 0) < c.reload) return;
   const L = Math.hypot(dx, dz) || 1; dx /= L; dz /= L;
   const fx = Math.sin(p.h), fz = Math.cos(p.h);
   // pick the side: explicit from client, else whichever beam the aim favors
@@ -445,8 +465,7 @@ function tryFire(p, dx, dz, side, cannonIdx) {
   // reject: aim must sit inside the cannon cone around the beam normal
   const coneRad = c.cone * Math.PI / 180;
   if (Math.acos(Math.max(-1, Math.min(1, dx * nx + dz * nz))) > coneRad) return;
-  p.lastFire = now;
-  console.log(`[shot] ${p.name} (lv${p.lv}) ${c.id} side=${sgn > 0 ? 's' : 'p'} @(${Math.round(p.x)},${Math.round(p.z)})`);
+  p.lastFireC[cIdx] = now;
   const dmg = c.dmg + p.lv * 0.8;
   // hit test: enemies inside the cone AND inside the cannon range
   const hitTest = (e, isPve) => {
@@ -472,7 +491,10 @@ function damage(e, dmg, from) {
       if (e.elite) e.respawnAt = Date.now() + ELITE_RESPAWN_MS; // micro-bosses come back
       const mult = LAYERS[layerAt(e.x, e.z)].loot; // deeper water = richer wreck
       const g = Math.round((e.loot || (20 + e.lv * 15)) * mult);
-      broadcastEv({ k: 'sink', x: e.x, z: e.z, g });
+      // M4: carry the sunk ship's modelTy so clients (and the combat validation
+      // suite) can attribute the wreck to the actual kind that died — a broadside
+      // can finish a different ship than the one the shooter was targeting.
+      broadcastEv({ k: 'sink', x: e.x, z: e.z, g, ty: e.modelTy });
       if (from && from.ws) { // S2: only a live player gets XP/loot
         gainXp(from, 40 + e.lv * 25);
         from.loot += g;
@@ -481,11 +503,16 @@ function damage(e, dmg, from) {
       }
     } else {
       // player sunk: respawn at home, lose 30% loot
+      // M4 fix: broadcast the sink VFX at the DEATH spot, not the respawn point
+      // (position is teleported below, so capture it first — observers near where
+      // the player actually sank see the splash; the home island no longer gets a
+      // phantom one).
+      const sinkX = e.x, sinkZ = e.z;
       const isl = ISLANDS[e.faction];
       e.x = isl.x * 0.965; e.z = isl.z * 0.965; e.hp = 100; e.sp = 0;
       e.vx = 0; e.vz = 0; // S5: clear leeway velocity on respawn
       e.loot = Math.round(e.loot * 0.7);
-      broadcastEv({ k: 'sink', x: e.x, z: e.z });
+      broadcastEv({ k: 'sink', x: sinkX, z: sinkZ });
       send(e, { t: 'ev', e: { k: 'sunk', m: 'You were sunk! Lost 30% of your loot.' } });
     }
   }
@@ -639,7 +666,10 @@ function pveStep(p) {
       if (d < 240 && now - e.lastFire > 2600) {
         e.lastFire = now;
         damage(p, 3 + e.lv * 0.7, e);
-        broadcastEv({ k: 'eshot', x: e.x, z: e.z, dx: (p.x - e.x) / d, dz: (p.z - e.z) / d }, p);
+        // M4 fix: the VICTIM must receive the eshot tracer too (was excluded via
+        // `except=p`, so the ship being shot at never saw the incoming fire — the
+        // client renders eshot as a remote shot and the victim is the key viewer).
+        broadcastEv({ k: 'eshot', x: e.x, z: e.z, dx: (p.x - e.x) / d, dz: (p.z - e.z) / d });
       }
     } else {
       // passive wander: pick waypoints and drift between them, like real traffic
@@ -715,7 +745,10 @@ function monsterAI(p, e, d, now, playerSafe) {
 }
 function monsterHit(p, e) {
   damage(p, e.dmg, e);
-  broadcastEv({ k: 'mhit', x: e.x, z: e.z, kind: e.kind }, p);
+  // M4 fix: include the victim in the mhit broadcast (was excluded via `except=p`,
+  // so the monster that just bit the player never showed up on the player's own
+  // event stream — only on nearby observers').
+  broadcastEv({ k: 'mhit', x: e.x, z: e.z, kind: e.kind });
 }
 function angDiff(a, b) { let d = a - b; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; return d; }
 
