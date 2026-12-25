@@ -53,20 +53,29 @@ if (navigator.gpu) {
   }
 }
 if (!engine) engine = new BABYLON.Engine(canvas, true, { stencil: false, ...LWR_OPTS }, false); // adaptToDeviceRatio=false → pixelRatio 1 (Deep QC fill-rate)
-// M7B runtime feature probe: did this Babylon build accept/support the option?
+// M7B runtime feature probe: does this Babylon build support large-world rendering?
+// Tries BOTH surfaces the coordinator asked about:
+//   1. constructor option (above, engine.options bag)
+//   2. settable instance property (AbstractEngine.useLargeWorldRendering = true)
 {
   const ver = (BABYLON.Engine && BABYLON.Engine.Version) || '?';
   const optSeen = !!(engine.options && engine.options.useLargeWorldRendering === true);
+  // (2) instance-property assignment — sticks only if the build defines it.
+  let propStuck = false;
+  try {
+    engine.useLargeWorldRendering = true;
+    propStuck = engine.useLargeWorldRendering === true;
+  } catch (_) { propStuck = false; }
   // No Babylon build exposes a native floating-origin transform API today; the
   // probe records what the option bag saw and whether any native hook exists.
   const nativeHook = typeof engine.setLargeWorldOrigin === 'function'
     || typeof BABYLON.Scene.prototype.setLargeWorldOrigin === 'function';
-  if (!optSeen) {
-    console.warn(`[M7B] Babylon ${ver}: useLargeWorldRendering was NOT accepted by the engine options — large-world precision falls back to the client-side floating render origin (see renderOrigin below).`);
-  } else if (!nativeHook) {
-    console.warn(`[M7B] Babylon ${ver}: engine.options accepted useLargeWorldRendering, but this build exposes no native large-world transform API — the client-side floating render origin (renderOrigin/originRoot) remains the precision mechanism. Coordinates stay absolute (float64) in gameplay/netcode; only GPU-bound positions are rebased.`);
+  if (propStuck || optSeen) {
+    // Keep BOTH (per coordinator): the flag drives engine depth/shadow wrapping
+    // if the build honours it; the floating origin remains the precision mechanism.
+    console.log(`[M7B] Babylon ${ver}: useLargeWorldRendering accepted (option=${optSeen}, instanceProperty=${propStuck}, nativeHook=${nativeHook}) — floating render origin still applied as precision mechanism.`);
   } else {
-    console.log(`[M7B] Babylon ${ver}: large-world rendering supported natively.`);
+    console.warn(`[M7B] Babylon ${ver}: useLargeWorldRendering NOT supported — constructor option not retained (engine.options.useLargeWorldRendering=${String(engine.options && engine.options.useLargeWorldRendering)}) AND instance-property assignment did not stick (engine.useLargeWorldRendering=${String(engine.useLargeWorldRendering)}); no setLargeWorldOrigin hook. Large-world precision falls back to the client-side floating render origin (renderOrigin/originRoot below): gameplay/netcode coords stay absolute float64, GPU-bound positions are rebased around a snapped origin.`);
   }
 }
 
