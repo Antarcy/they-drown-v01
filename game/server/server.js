@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { WebSocketServer } from 'ws';
-import { MAP, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, xpForLevel, UPGRADES, upgradeCost, CANNONS, effFromCos, LAYERS, layerAt, isSafe, QUESTS, SKILLS, cannonCount, DEFAULT_CANNON, GOODS, buyPrice, sellPrice, inSanctuary, safeZoneBlock, zoneAt } from '../shared/world.js';
+import { MAP, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, xpForLevel, UPGRADES, upgradeCost, CANNONS, effFromCos, LAYERS, layerAt, isSafe, QUESTS, SKILLS, cannonCount, DEFAULT_CANNON, GOODS, buyPrice, sellPrice, inSanctuary, safeZoneBlock, zoneAt, spawnPoint, MAP_SCALE } from '../shared/world.js';
 // M3a accounts (SPEC §9.1, D-006/D-007): all account logic lives in auth.js
 import { handleAuthApi, handleAccountLogin, AUTH_PATHS, consumeTicket, getAccountById, TICKET_TTL_MS } from './auth.js';
 // M5 streaming: uniform spatial hash grid for interest queries (snapshots + events)
@@ -57,6 +57,10 @@ if (db) {
   if (!cols.some((c) => c.name === 'cargo')) db.exec(`ALTER TABLE players ADD COLUMN cargo TEXT`);
   if (!cols.some((c) => c.name === 'upgrades')) db.exec(`ALTER TABLE players ADD COLUMN upgrades TEXT`);
   console.log('[db] progression schema OK (M6)');
+  // M7A: position-migration flag. V.01 saves store coordinates on the old ~7.8 km
+  // triangle; M7 scales the world 100x (MAP_SCALE). Rows with pos_migrated=0 get
+  // their x/z scaled once on load (see loadPos below).
+  if (!cols.some((c) => c.name === 'pos_migrated')) db.exec(`ALTER TABLE players ADD COLUMN pos_migrated INT DEFAULT 0`);
 }
 const memPlayers = new Map();
 const memInv = new Map();
@@ -68,20 +72,42 @@ const save = (p) => {
     // orphaned (account_id NULL) or another account's character.
     // M6: coins / cargo / upgrades are written on every save (immediate saves on
     // buy/sell/upgrade/quest-reward/loot change + the 5 s periodic save).
-    db.prepare(`INSERT INTO players(name,faction,x,z,level,xp,loot,admin,last,account_id,coins,cargo,upgrades) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(name) DO UPDATE SET faction=excluded.faction,x=excluded.x,z=excluded.z,level=excluded.level,xp=excluded.xp,loot=excluded.loot,admin=excluded.admin,last=excluded.last,coins=excluded.coins,cargo=excluded.cargo,upgrades=excluded.upgrades
+    // M7A: pos_migrated=1 — anything this server saves is already on the 100x map.
+    db.prepare(`INSERT INTO players(name,faction,x,z,level,xp,loot,admin,last,account_id,coins,cargo,upgrades,pos_migrated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1)
+      ON CONFLICT(name) DO UPDATE SET faction=excluded.faction,x=excluded.x,z=excluded.z,level=excluded.level,xp=excluded.xp,loot=excluded.loot,admin=excluded.admin,last=excluded.last,coins=excluded.coins,cargo=excluded.cargo,upgrades=excluded.upgrades,pos_migrated=1
       WHERE players.account_id IS excluded.account_id`)
       .run(p.name, p.faction, p.x, p.z, p.lv, p.xp, p.loot, p.admin ? 1 : 0, p.last, p.accountId ?? null, p.coins ?? 200, JSON.stringify(p.cargo || {}), JSON.stringify(p.up || [0, 0, 0, 0, 0]));
   } else memPlayers.set(p.name, { ...p });
+};
+// M7A: V.01 saves store coordinates on the old ~7.8 km triangle. M7 scales the
+// world 100x (MAP_SCALE): migrate each legacy position exactly once (flag in
+// DB). The scaled point is validated against the new world; anything invalid
+// (shouldn't happen — same triangle shape, just bigger) falls back to the
+// faction spawn tip.
+const migratePos = (faction, x, z) => {
+  const sp = spawnPoint(faction ?? 0);
+  if (!isFinite(x) || !isFinite(z)) return { x: sp.x, z: sp.z };
+  const mx = x * MAP_SCALE, mz = z * MAP_SCALE;
+  if (zoneAt(mx, mz)) return { x: mx, z: mz };
+  return { x: sp.x, z: sp.z };
+};
+const loadPos = (r) => {
+  if (r.pos_migrated) return { x: r.x, z: r.z };
+  const pos = migratePos(r.faction, r.x, r.z);
+  if (db) db.prepare(`UPDATE players SET x=?, z=?, pos_migrated=1 WHERE name=?`).run(pos.x, pos.z, r.name);
+  return pos;
 };
 // M3a: load a character ONLY if it belongs to this account (name-only rows are
 // orphaned legacy data and must never be claimed — that was the takeover hole).
 const loadForAccount = (name, accountId) => {
   if (!db) return null;
   const r = db.prepare(`SELECT * FROM players WHERE name=? AND account_id=?`).get(name, accountId);
-  if (r) return { name: r.name, faction: r.faction, x: r.x, z: r.z, lv: r.level, xp: r.xp, loot: r.loot, admin: !!r.admin,
-    // M6: defaults for NULL/missing (legacy rows): coins 200, cargo {}, upgrades [0,0,0,0,0]
-    coins: r.coins ?? 200, cargo: parseCargo(r.cargo), up: parseUpgrades(r.upgrades) };
+  if (r) {
+    const pos = loadPos(r); // M7A: one-time 100x position migration for legacy rows
+    return { name: r.name, faction: r.faction, x: pos.x, z: pos.z, lv: r.level, xp: r.xp, loot: r.loot, admin: !!r.admin,
+      // M6: defaults for NULL/missing (legacy rows): coins 200, cargo {}, upgrades [0,0,0,0,0]
+      coins: r.coins ?? 200, cargo: parseCargo(r.cargo), up: parseUpgrades(r.upgrades) };
+  }
   return null;
 };
 // M3a: pick a character name not taken by any row (orphans included). Only
@@ -96,8 +122,8 @@ const freeName = (name) => {
 const load = (name) => {
   if (db) {
     const r = db.prepare(`SELECT * FROM players WHERE name=?`).get(name);
-    if (r) return { name: r.name, faction: r.faction, x: r.x, z: r.z, lv: r.level, xp: r.xp, loot: r.loot, admin: !!r.admin,
-      coins: r.coins ?? 200, cargo: parseCargo(r.cargo), up: parseUpgrades(r.upgrades) };
+    if (r) { const pos = loadPos(r); return { name: r.name, faction: r.faction, x: pos.x, z: pos.z, lv: r.level, xp: r.xp, loot: r.loot, admin: !!r.admin,
+      coins: r.coins ?? 200, cargo: parseCargo(r.cargo), up: parseUpgrades(r.upgrades) }; }
   }
   return memPlayers.get(name) || null;
 };
@@ -431,10 +457,12 @@ wss.on('connection', (ws, req) => {
       const old = loadForAccount(p.name, acct.id);
       if (old) { Object.assign(p, { faction: old.faction ?? p.faction, x: old.x, z: old.z, lv: old.lv, xp: old.xp, loot: old.loot, admin: old.admin, coins: old.coins, cargo: old.cargo, up: old.up }); }
       else {
-        // fresh character for this account — never claim orphaned name-only rows
+        // fresh character for this account — never claim orphaned name-only rows.
+        // M7: spawn inside the faction's safe tip (spawnPoint), heading for the
+        // middle of the 100x triangle.
         p.name = freeName(p.name);
-        const isl = ISLANDS[p.faction];
-        p.x = isl.x * 0.965; p.z = isl.z * 0.965; p.h = Math.atan2(-p.x, -p.z);
+        const sp = spawnPoint(p.faction);
+        p.x = sp.x; p.z = sp.z; p.h = Math.atan2(-p.x, -p.z);
       }
       const q = loadQuest(p.name);
       if (q) { p.qIdx = q.qIdx; p.qProg = q.qProg; }
