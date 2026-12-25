@@ -117,7 +117,9 @@ const saveQuest = (p) => {
   else memQuests.set(p.name, { qIdx: p.qIdx, qProg: p.qProg });
 };
 const loadQuest = (name) => {
-  if (db) { const r = db.prepare(`SELECT * FROM quests WHERE name=?`).get(name); if (r) return { qIdx: r.qIdx, qProg: r.qProg }; }
+  // M7A: ?? 0 guards — a row with NULL qIdx/qProg (manual SQL, partial INSERT)
+  // must not poison quest state with null arithmetic downstream.
+  if (db) { const r = db.prepare(`SELECT * FROM quests WHERE name=?`).get(name); if (r) return { qIdx: r.qIdx ?? 0, qProg: r.qProg ?? 0 }; }
   return memQuests.get(name) || null;
 };
 
