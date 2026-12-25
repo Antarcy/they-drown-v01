@@ -28,7 +28,9 @@ const DT = 1 / 15;
 let db = null;
 try {
   const { DatabaseSync } = await import('node:sqlite');
-  db = new DatabaseSync(path.join(GAME, 'game.db'));
+  // M7A: TD_DB env override so test/scratch servers can run against a temp
+  // database copy without touching game/game.db. Backward-compatible default.
+  db = new DatabaseSync(process.env.TD_DB || path.join(GAME, 'game.db'));
   db.exec(`PRAGMA journal_mode=WAL;`);
   db.exec(`CREATE TABLE IF NOT EXISTS players(name TEXT PRIMARY KEY, faction INT, x REAL, z REAL, level INT, xp INT, loot INT, admin INT, last REAL);`);
   db.exec(`CREATE TABLE IF NOT EXISTS inventory(name TEXT, item TEXT, qty INT, PRIMARY KEY(name,item));`);
