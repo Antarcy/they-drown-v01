@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { WebSocketServer } from 'ws';
-import { MAP, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, xpForLevel, UPGRADES, upgradeCost, CANNONS, effFromCos, LAYERS, layerAt, isSafe, QUESTS, SKILLS, cannonCount, DEFAULT_CANNON, GOODS, buyPrice, sellPrice, inSanctuary, safeZoneBlock, zoneAt, spawnPoint, MAP_SCALE } from '../shared/world.js';
+import { MAP, FACTIONS, ISLANDS, inTriangle, xpForLevel, UPGRADES, upgradeCost, CANNONS, effFromCos, LAYERS, layerAt, isSafe, QUESTS, SKILLS, cannonCount, DEFAULT_CANNON, GOODS, buyPrice, sellPrice, inSanctuary, safeZoneBlock, zoneAt, spawnPoint, MAP_SCALE, pointAtWeight } from '../shared/world.js';
 // M3a accounts (SPEC §9.1, D-006/D-007): all account logic lives in auth.js
 import { handleAuthApi, handleAccountLogin, AUTH_PATHS, consumeTicket, getAccountById, TICKET_TTL_MS } from './auth.js';
 // M5 streaming: uniform spatial hash grid for interest queries (snapshots + events)
@@ -171,31 +171,44 @@ const LAYER_KINDS = [
   ['privateer', 'viking', 'kraken', 'dragon'],                   // 3 Abyss (kraken = boss)
 ];
 
-// ---------- micro-bosses (elites): one per depth zone, deterministic ----------
-// Spawn at the MIDPOINT of each band (triDist = band middle), on an edge of the
-// similar triangle offset inward by that distance (portAt-style math). Chosen
-// edge/fractions keep them clear of sanctuaries, reef rings and trade ports.
-function bandPoint(d, e, f) {
-  const k = (3900 - d) / 3900;
-  const a = { x: VERTS[e].x * k, z: VERTS[e].z * k };
-  const b = { x: VERTS[(e + 1) % 3].x * k, z: VERTS[(e + 1) % 3].z * k };
-  return { x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f };
+// ---------- micro-bosses (elites): one per contested layer (1-14) ----------
+// M7: each elite pins the MIDPOINT corner-weight of its layer band, on the
+// corner→center ray of corner (layer % 3) — spread evenly around the map and
+// guaranteed inside the intended band (band midpoints sit below the 20/24
+// safe-tip threshold, so no elite ever lands in a safe tip; trade ports live
+// on edges, not corner rays). The old V.01 edge-based bandPoint math is gone
+// with the small map.
+function bandWeight(L) {
+  if (L <= 8) return (20.5 - L) / 24; // corner bands: layer = 20 - floor(w*24)
+  if (L < 14) return (26.5 - L) / 36; // mid bands: layer = 26 - floor(w*36)
+  return 11 / 36;                     // deepest band (layer clamps to 14)
 }
+const elitePoint = (layer) => pointAtWeight(layer % 3, bandWeight(layer));
 const ELITE_DEFS = [
-  { zone: 0, kind: 'corsair',   name: 'Reef Captain',   d: 487,  e: 0, f: 0.25 }, // Shallows midpoint
-  { zone: 1, kind: 'smuggler',  name: 'Smuggler Baron', d: 1462, e: 0, f: 0.50 }, // Patrols midpoint
-  { zone: 2, kind: 'serpent',   name: 'Serpent Caller', d: 2437, e: 0, f: 0.50 }, // Deep midpoint
-  { zone: 3, kind: 'privateer', name: 'Kraken Priest',  d: 3412, e: 0, f: 0.50 }, // Abyss (2925 + band width)
+  { zone: 1,  kind: 'corsair',   name: 'Patrol Captain' },
+  { zone: 2,  kind: 'smuggler',  name: 'Merchant Renegade' },
+  { zone: 3,  kind: 'privateer', name: 'Windbreaker' },
+  { zone: 4,  kind: 'corsair',   name: 'Corsair Captain' },
+  { zone: 5,  kind: 'viking',    name: 'Storm Reaver' },
+  { zone: 6,  kind: 'serpent',   name: 'Maelstrom Serpent' },
+  { zone: 7,  kind: 'viking',    name: 'Frontier Marauder' },
+  { zone: 8,  kind: 'dragon',    name: 'Harrier of the Last Harbor' },
+  { zone: 9,  kind: 'squid',     name: 'Coil of the Contested Sea' },
+  { zone: 10, kind: 'serpent',   name: 'Grave Coil' },
+  { zone: 11, kind: 'squid',     name: 'Fog Lurker' },
+  { zone: 12, kind: 'dragon',    name: 'Black Sail' },
+  { zone: 13, kind: 'kraken',    name: 'Abyssal Kraken' },
+  { zone: 14, kind: 'kraken',    name: 'Eye of the Drowned' },
 ];
 function makeElite(def) {
   const K = KINDS[def.kind];
-  const pos = bandPoint(def.d, def.e, def.f);
+  const pos = elitePoint(def.zone);
   return {
     pve: true, ty: 'e', kind: def.kind, modelTy: K.modelTy, monster: !!K.monster, boss: false, elite: true,
     id: 'x' + nextId++, x: pos.x, z: pos.z, h: 0, sp: 0,
     hp: K.hp * 5, hpMax: K.hp * 5, lv: LAYERS[def.zone].pveLv[1], layer: def.zone,
     faction: 3, // never matches a player faction (0-2) → hostile to everyone
-    loot: K.loot * 4, dmg: Math.round(K.dmg * 1.5), spd: K.spd, n: def.name,
+    loot: Math.round(K.loot * 4 * LAYERS[def.zone].loot), dmg: Math.round(K.dmg * 1.5), spd: K.spd, n: def.name, // M7: layer loot multiplier
     wob: 0, lastFire: 0, aggro: false, wpt: null, wptT: 0, contactAt: 0, respawnAt: 0, dead: false,
   };
 }
