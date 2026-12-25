@@ -478,7 +478,7 @@ export function createMap(els, getState, onToggle, opts) {
 
     // --- islands: starter ports ringed in their faction color; small ports plain ---
     for (const isl of ISLANDS) {
-      const ir = Math.max(isl.r, 26 / k); // keep tiny ports visible at world zoom
+      const ir = Math.max(isl.r, 13 / k); // keep tiny ports visible at world zoom (owner: smaller marker)
       const fac = W.FACTIONS[isl.faction];
       ctx.beginPath(); ctx.arc(isl.x, isl.z, ir, 0, Math.PI * 2);
       ctx.fillStyle = '#c9b27c'; ctx.fill();
@@ -498,13 +498,27 @@ export function createMap(els, getState, onToggle, opts) {
       }
     }
 
-    // --- player + reveal radius ring ---
+    // --- player heading arrow + reveal radius ring ---
     if (!debug && st && Number.isFinite(st.px)) {
       ctx.beginPath(); ctx.arc(st.px, st.pz, REVEAL_R, 0, Math.PI * 2);
       ctx.strokeStyle = 'rgba(232,217,160,0.25)'; ctx.lineWidth = 1.5 / k; ctx.stroke();
-      ctx.beginPath(); ctx.arc(st.px, st.pz, Math.max(20, 16 / k), 0, Math.PI * 2);
+      // owner request: arrow, not dot. main.js getState().h = ship rotation.y and
+      // world forward = (sin h, cos h); canvas tip local (0,-ar) lands on
+      // screen (sin φ, -cos φ) after rotate(φ), so φ = π − h.
+      const hd = Number.isFinite(st.h) ? st.h : 0;
+      const ar = Math.max(22, 16 / k);
+      ctx.save();
+      ctx.translate(st.px, st.pz);
+      ctx.rotate(Math.PI - hd);
+      ctx.beginPath();
+      ctx.moveTo(0, -ar);
+      ctx.lineTo(ar * 0.62, ar * 0.78);
+      ctx.lineTo(0, ar * 0.3);
+      ctx.lineTo(-ar * 0.62, ar * 0.78);
+      ctx.closePath();
       ctx.fillStyle = '#ffd76a'; ctx.fill();
       ctx.strokeStyle = '#000'; ctx.lineWidth = 2 / k; ctx.stroke();
+      ctx.restore();
     }
 
     // --- fog of war (masked to the triangle; lifted by "Reveal all") ---

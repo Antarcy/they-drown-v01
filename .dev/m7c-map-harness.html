@@ -149,9 +149,11 @@ async function runChecks() {
   stage.appendChild(cv);
   const revealStub = { checked: false, onchange: null };
   const spawn = CHART.pointAtWeight(0, 0.94); // Crown spawn weight → layer 0 tip
+  const shipPos = { x: spawn.x, z: spawn.z }; // mutable for the heading-arrow check
+  let shipH = 0;
   const api = createMap(
     { ov: stage, cv, revealIn: revealStub, zoomVal: { textContent: '' }, zin: { onclick: null }, zout: { onclick: null }, closeBtn: { onclick: null } },
-    () => ({ px: spawn.x, pz: spawn.z, faction: 0, ships: [] }),
+    () => ({ px: shipPos.x, pz: shipPos.z, h: shipH, faction: 0, ships: [] }),
     null,
   );
   const kFit = Math.min((1280 - 2 * V.PAD) / (V.BX1 - V.BX0), (800 - 2 * V.PAD) / (V.BZ1 - V.BZ0));
@@ -186,11 +188,31 @@ async function runChecks() {
   // home island sand pixel
   const home = CHART.ISLANDS[0];
   const [hix, hiy] = S(home.x, home.z);
-  // probe off-centre: the player ship spawns AT Crownhold and its gold dot
-  // (16px) covers the island middle — correct behaviour, probe beside it.
-  const sand = probe(hix + 15, hiy - 10, 1);
+  // probe off-centre: the player ship spawns AT Crownhold and its heading
+  // arrow (~16px) covers the island middle — correct behaviour, probe beside it.
+  const sand = probe(hix - 8, hiy - 4, 1);
   ok(`[C3] home island sand pixel (${home.name})`, sand[0] > 140 && sand[1] > 110 && sand[2] < sand[0],
      `rgb=${sand.map((v) => v.toFixed(0))}`);
+
+  // [C8] player heading arrow (owner request): the arrow tip must follow the
+  // ship heading. main.js forward = (sin h, cos h); z− is north, so h=0 → tip
+  // screen-down (S), h=π/2 → east (+x), h=π → north (−y). Run at zoom 1 / pan 0
+  // (S() is valid there) with reveal-all on, ship parked 20 km off the Crown
+  // axis so zone labels and island markers can't pollute the probes.
+  shipPos.x = 20000; shipPos.z = -700000;
+  shipH = 0;
+  api.update();
+  const [sx, sy] = S(shipPos.x, shipPos.z);
+  const gold = (p) => p[0] > 200 && p[1] - p[2] > 85;
+  const h0 = gold(probe(sx, sy + 8, 1)) && !gold(probe(sx, sy - 20, 1));
+  shipH = Math.PI / 2; api.update();
+  const h1 = gold(probe(sx + 8, sy, 1)) && !gold(probe(sx - 16, sy, 1));
+  shipH = Math.PI; api.update();
+  const h2 = gold(probe(sx, sy - 8, 1)) && !gold(probe(sx + 12, sy + 10, 1));
+  ok('[C8] player arrow follows heading (h=0 S, h=π/2 E, h=π N)', h0 && h1 && h2,
+     `S=${h0} E=${h1} N=${h2}`);
+  shipPos.x = spawn.x; shipPos.z = spawn.z; shipH = 0; // restore for C4-C5
+  api.update();
 
   // fog persists + lifts around the ship when zoomed in (cell ≈ 41px at 43×)
   revealStub.checked = false; revealStub.onchange();
@@ -214,6 +236,7 @@ async function runChecks() {
 
   // zoom label formatting (HUD-visible side effect)
   ok('[C7] chart opens/closes via toggle contract', api.isOpen() === false);
+
 }
 </script>
 </body>

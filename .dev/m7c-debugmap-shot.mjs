@@ -11,7 +11,8 @@ import { join } from 'node:path';
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const PORT = 9433;
 const BASE = 'http://localhost:8123/.dev/m7c-map-harness.html';
-const SHOT = new URL('../docs/shots/m7c-debugmap.png', import.meta.url);
+// optional argv[2]: shots filename (add-only rule — never overwrite an old shot)
+const SHOT = new URL(process.argv[2] ? '../docs/shots/' + process.argv[2] : '../docs/shots/m7c-debugmap.png', import.meta.url);
 
 import { tmpdir } from 'node:os';
 import { rmSync } from 'node:fs';
