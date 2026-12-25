@@ -14,7 +14,7 @@ import { SpatialGrid } from './spatial.js';
 // M6 progression: upgrade effects + supply/demand stock + persistence helpers
 import { UPGRADE_ORDER, EFFECTS, maxHpOf, speedMultOf, dmgMultOf, cargoCapOf, repairMultOf, regenPerSecOf, STOCK, getStock, demandFactor, adjustStock, driftStocks, pricePack, parseCargo, parseUpgrades } from './progression.js';
 // M7SPEC spectator mode (owner request): admin-only observer WS + target list — additive, see spectate.js
-import { createSpectateWS, spectateTargets } from './spectate.js';
+import { spectateSocket, spectateTargets } from './spectate.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const GAME = path.join(ROOT, '..');
@@ -263,11 +263,12 @@ const server = http.createServer((req, res) => {
 });
 
 // ---------- M7SPEC spectator mode (additive hook; admin-only) ----------
-// Observer sockets on /ws/spec authenticate with an admin session token (the
-// same `sess-…` tokens /api/login issues). Observers are NEVER added to the
-// players map — they only read state via the 15 Hz feed in spectate.js.
+// Observer sockets connect to /ws?spec=1 on the MAIN wss — the connection
+// handler branches on the query param and calls spectateSocket() (no account
+// ticket; observers authenticate with an admin session token in message 1).
+// Observers are NEVER added to the players map — they only read state via the
+// 15 Hz feed inside spectate.js.
 const SPEC_CTX = { isValidAdmin: (t) => sessions.has(t) && sessions.get(t) > Date.now(), players, elites };
-createSpectateWS(server, SPEC_CTX);
 
 const MAX_BODY = 64 * 1024; // M2 security (AUDIT §9.4): cap HTTP request body size
 function readBody(req) {
@@ -385,6 +386,9 @@ const wss = new WebSocketServer({
   },
 });
 wss.on('connection', (ws, req) => {
+  // M7SPEC: /ws?spec=1 = admin observer socket — own protocol, no account ticket (see spectate.js).
+  // Query-param variant on purpose: the wss path:'/ws' filter would 400 a separate /ws/spec path.
+  try { const u = new URL(req.url, 'http://x'); if (u.searchParams.get('spec') === '1') return spectateSocket(ws, SPEC_CTX); } catch { /* fall through to account auth */ }
   // M3a (SPEC §9.1): guest access removed. Every socket must present a
   // single-use ticket from POST /api/ticket (/ws?ticket=<t>). The ticket is
   // validated + consumed here and the socket is bound to the account.

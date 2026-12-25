@@ -97,7 +97,7 @@ function fatal(msg) { $('errmsg').innerHTML = msg; $('err').style.display = 'gri
 function connect() {
   if (!token) { fatal('No admin session token found.<br>Log in at <a href="/admin/">/admin/</a> first, then reopen this page.'); setStatus(false, 'no token'); return; }
   setStatus(false, 'connecting…');
-  try { ws = new WebSocket(`ws://${location.host}/ws/spec`); } catch { scheduleRetry(); return; }
+  try { ws = new WebSocket(`ws://${location.host}/ws?spec=1`); } catch { scheduleRetry(); return; }
   ws.onopen = () => ws.send(JSON.stringify({ t: 'join', ticket: token }));
   ws.onmessage = (ev) => {
     let m; try { m = JSON.parse(ev.data); } catch { return; }

@@ -10,7 +10,11 @@
 //            → live list of ALL online characters (players AND bots — bots are
 //              ordinary account clients, so the online players map covers both).
 //
-//   2. WS    ws://host/ws/spec
+//   2. WS    ws://host/ws?spec=1   (served by the MAIN wss — the connection
+//            handler branches on the query param and hands the raw socket to
+//            spectateSocket() below; a separate /ws/spec path would be 400'd
+//            by the wss path:'/ws' filter, and a second WebSocketServer on the
+//            same http server corrupts handshakes in ws 8.x)
 //            client → { t:'join', ticket:<admin session token> }   (within 10 s
 //                       or the socket is closed 4001; wrong token → 4001)
 //            server → { t:'init', ok:true }
@@ -25,10 +29,10 @@
 //            dk (docked island index) for the overlay.
 //
 // The server.js integration is deliberately minimal: one import, one API route
-// and one createSpectateWS() call. The 15 Hz feed runs on its OWN interval
-// inside this module (reading the live players/elites state) so the hot
-// snapshot loop in server.js stays untouched — safest while M7A edits it.
-import { WebSocketServer } from 'ws';
+// and one pathname branch in the main wss connection handler. The 15 Hz feed
+// runs on its OWN interval inside this module (reading the live players/elites
+// state) so the hot snapshot loop in server.js stays untouched — safest while
+// M7A edits it.
 import { LAYERS, layerAt } from '../shared/world.js';
 
 const r1 = (v) => Math.round(v * 10) / 10;
@@ -95,61 +99,55 @@ export function spectateTargets(res, ctx) {
 }
 
 // ---------- WS: observer sockets ----------
-export function createSpectateWS(server, ctx) {
+// The main WebSocketServer in server.js branches on the query param: upgrades
+// to /ws?spec=1 are handed here as a raw socket BEFORE the account-ticket
+// check (observers authenticate with an ADMIN session token in their
+// first message instead — they are not account players). No second
+// WebSocketServer is used: ws 8.x aborts upgrade requests whose path does
+// not match with a bare HTTP 400, which would corrupt the main /ws handshakes.
+let feedStarted = false;
+export function spectateSocket(ws, ctx) {
   ctxRef = ctx;
-  // Own 15 Hz feed — matches the main tick cadence. spectateTick() is a
-  // no-op when no observer is connected, so the cost is ~zero when unused.
-  setInterval(() => { try { spectateTick(); } catch { /* never crash the server */ } }, 1000 / 15);
-  const wss = new WebSocketServer({
-    server,
-    path: '/ws/spec',
-    maxPayload: 16 * 1024, // observers send tiny control messages only
-    // Same-origin rule as the main /ws (server.js): browsers must match Host;
-    // native tools that send no Origin are allowed (admin scripts use those).
-    verifyClient: (info, callback) => {
-      const origin = info.origin;
-      if (!origin) return callback(true);
-      try { return callback(new URL(origin).host === info.req.headers.host); }
-      catch { return callback(false, 401, 'Bad origin'); }
-    },
-  });
-  wss.on('connection', (ws) => {
-    const s = { ws, authed: false, target: null, rate: 0, rateStart: Date.now(), authTimer: null };
-    observers.add(s);
-    // Hard deadline: a socket that never proves admin identity is dropped.
-    s.authTimer = setTimeout(() => { if (!s.authed) closeTry(ws, 4001, 'admin ticket required'); }, 10000);
-    ws.on('message', (raw) => {
-      const now = Date.now();
-      if (now - s.rateStart > 1000) { s.rateStart = now; s.rate = 0; }
-      if (++s.rate > 30) { closeTry(ws, 1008, 'rate limit'); return; } // control channel — 30/s is generous
-      let m; try { m = JSON.parse(raw); } catch { return; }
-      if (!s.authed) {
-        if (m.t === 'join' && typeof ctx.isValidAdmin === 'function' && ctx.isValidAdmin(String(m.ticket || ''))) {
-          s.authed = true;
-          clearTimeout(s.authTimer); s.authTimer = null;
-          try { ws.send(JSON.stringify({ t: 'init', ok: true })); } catch { /* ignore */ }
-        } else {
-          closeTry(ws, 4001, 'unauthorized'); // wrong/missing admin ticket
-        }
-        return;
+  if (!feedStarted) {
+    feedStarted = true;
+    // Own 15 Hz feed — matches the main tick cadence. spectateTick() is a
+    // no-op when no observer is connected, so the cost is ~zero when unused.
+    setInterval(() => { try { spectateTick(); } catch { /* never crash the server */ } }, 1000 / 15);
+  }
+  const s = { ws, authed: false, target: null, rate: 0, rateStart: Date.now(), authTimer: null };
+  observers.add(s);
+  // Hard deadline: a socket that never proves admin identity is dropped.
+  s.authTimer = setTimeout(() => { if (!s.authed) closeTry(ws, 4001, 'admin ticket required'); }, 10000);
+  ws.on('message', (raw) => {
+    const now = Date.now();
+    if (now - s.rateStart > 1000) { s.rateStart = now; s.rate = 0; }
+    if (++s.rate > 30) { closeTry(ws, 1008, 'rate limit'); return; } // control channel — 30/s is generous
+    let m; try { m = JSON.parse(raw); } catch { return; }
+    if (!s.authed) {
+      if (m.t === 'join' && typeof ctx.isValidAdmin === 'function' && ctx.isValidAdmin(String(m.ticket || ''))) {
+        s.authed = true;
+        clearTimeout(s.authTimer); s.authTimer = null;
+        try { ws.send(JSON.stringify({ t: 'init', ok: true })); } catch { /* ignore */ }
+      } else {
+        closeTry(ws, 4001, 'unauthorized'); // wrong/missing admin ticket
       }
-      if (m.t === 'spec') {
-        // Free target switching. id may be a number or string entity id, or
-        // null/absent to follow everything unhighlighted.
-        s.target = m.target === undefined || m.target === null ? null : m.target;
-        try { ws.send(JSON.stringify({ t: 'specok', target: s.target })); } catch { /* ignore */ }
-      } else if (m.t === 'ping') {
-        try { ws.send(JSON.stringify({ t: 'pong', ts: Date.now() })); } catch { /* ignore */ }
-      }
-      // any other message type: ignored — observers cannot drive the sim
-    });
-    ws.on('close', () => { if (s.authTimer) clearTimeout(s.authTimer); observers.delete(s); });
-    ws.on('error', () => { if (s.authTimer) clearTimeout(s.authTimer); observers.delete(s); });
+      return;
+    }
+    if (m.t === 'spec') {
+      // Free target switching. id may be a number or string entity id, or
+      // null/absent to follow everything unhighlighted.
+      s.target = m.target === undefined || m.target === null ? null : m.target;
+      try { ws.send(JSON.stringify({ t: 'specok', target: s.target })); } catch { /* ignore */ }
+    } else if (m.t === 'ping') {
+      try { ws.send(JSON.stringify({ t: 'pong', ts: Date.now() })); } catch { /* ignore */ }
+    }
+    // any other message type: ignored — observers cannot drive the sim
   });
-  return wss;
+  ws.on('close', () => { if (s.authTimer) clearTimeout(s.authTimer); observers.delete(s); });
+  ws.on('error', () => { if (s.authTimer) clearTimeout(s.authTimer); observers.delete(s); });
 }
 
-// ---------- tick feed (own 15 Hz interval started by createSpectateWS) ----------
+// ---------- tick feed (own 15 Hz interval started by spectateSocket) ----------
 // Zero cost when no observer is connected (the common case). With observers,
 // entity state is serialized once per unique target value (usually one admin
 // page open) and pushed to every authenticated socket.
