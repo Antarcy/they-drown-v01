@@ -26,20 +26,49 @@ const settings = (() => {
 function saveSettings() { try { localStorage.setItem('td_settings', JSON.stringify(settings)); } catch (_) {} }
 saveSettings(); // write defaults on first visit so persisted state always exists (Deep B3)
 
+// M7B debug hook: ?far=1 renders the scene ~292 km from the world origin
+// (a point well inside the new 100× map triangle) to exercise large-coordinate
+// precision end-to-end — ship movement, ocean, streaming and the render origin.
+// Debug/validation only; never active in normal play.
+const FAR_OFF = new URLSearchParams(location.search).has('far') ? { x: 250000, z: 150000 } : { x: 0, z: 0 };
+if (FAR_OFF.x || FAR_OFF.z) console.warn(`[M7B] ?far debug: rendering at absolute coords +(${FAR_OFF.x}, +${FAR_OFF.z}) — precision test mode.`);
+
 (async () => {
 // ---------- engine bootstrap: WebGPU first, WebGL2 fallback ----------
+// M7B (directive §7 "technology that must follow the size"): the map grows
+// 100× (SIDE ≈ 1 351 km, corner ≈ 780 km from centre) and float32 GPU math
+// jitters at that scale. Ask BOTH engine paths for large-world rendering and
+// probe whether the CDN build actually honours it — if not, warn loudly and
+// fall back to the client-side floating render origin below (WorldAnchor).
 const canvas = document.getElementById('c');
+const LWR_OPTS = { useLargeWorldRendering: true }; // directive §7 — both paths
 let engine = null;
 if (navigator.gpu) {
   try {
-    const webgpu = new BABYLON.WebGPUEngine(canvas, { antialias: true, stencil: false });
+    const webgpu = new BABYLON.WebGPUEngine(canvas, { antialias: true, stencil: false, ...LWR_OPTS });
     await webgpu.initAsync();
     engine = webgpu;
   } catch (_) {
     engine = null; // adapter refused — fall through to WebGL2
   }
 }
-if (!engine) engine = new BABYLON.Engine(canvas, true, { stencil: false }, false); // adaptToDeviceRatio=false → pixelRatio 1 (Deep QC fill-rate)
+if (!engine) engine = new BABYLON.Engine(canvas, true, { stencil: false, ...LWR_OPTS }, false); // adaptToDeviceRatio=false → pixelRatio 1 (Deep QC fill-rate)
+// M7B runtime feature probe: did this Babylon build accept/support the option?
+{
+  const ver = (BABYLON.Engine && BABYLON.Engine.Version) || '?';
+  const optSeen = !!(engine.options && engine.options.useLargeWorldRendering === true);
+  // No Babylon build exposes a native floating-origin transform API today; the
+  // probe records what the option bag saw and whether any native hook exists.
+  const nativeHook = typeof engine.setLargeWorldOrigin === 'function'
+    || typeof BABYLON.Scene.prototype.setLargeWorldOrigin === 'function';
+  if (!optSeen) {
+    console.warn(`[M7B] Babylon ${ver}: useLargeWorldRendering was NOT accepted by the engine options — large-world precision falls back to the client-side floating render origin (see renderOrigin below).`);
+  } else if (!nativeHook) {
+    console.warn(`[M7B] Babylon ${ver}: engine.options accepted useLargeWorldRendering, but this build exposes no native large-world transform API — the client-side floating render origin (renderOrigin/originRoot) remains the precision mechanism. Coordinates stay absolute (float64) in gameplay/netcode; only GPU-bound positions are rebased.`);
+  } else {
+    console.log(`[M7B] Babylon ${ver}: large-world rendering supported natively.`);
+  }
+}
 
 const scene = new BABYLON.Scene(engine);
 scene.useRightHandedSystem = true; // match the Three client's winding + aim math
@@ -738,7 +767,7 @@ function onMsg(m) {
     document.getElementById('hName').textContent = m.name + '  ' + FACTIONS[myFaction].glyph + (isAdmin ? ' ⚙' : '');
     toast('Welcome aboard, ' + m.name + '. Home waters: ' + FACTIONS[myFaction].sea);
   } else if (m.t === 'snap') {
-    snapPx = m.px; snapPz = m.pz; haveSnap = true;
+    snapPx = m.px + FAR_OFF.x; snapPz = m.pz + FAR_OFF.z; haveSnap = true; // ?far debug offset (0 in normal play)
     // first authoritative fix: place the hull at its spawn directly. Lerping from the
     // origin would drag a fog-of-war corridor across the whole chart and glide the camera.
     if (myShip && !spawned) { myShip.position.x = m.px; myShip.position.z = m.pz; spawned = true; }
@@ -1006,7 +1035,7 @@ function loop() {
     myShip.position.x += (snapPx - myShip.position.x) * 0.12;
     myShip.position.z += (snapPz - myShip.position.z) * 0.12;
   }
-  const px = myShip ? myShip.position.x : 0, pz = myShip ? myShip.position.z : 0;
+  const px = myShip ? myShip.position.x : FAR_OFF.x, pz = myShip ? myShip.position.z : FAR_OFF.z; // ?far debug offset
   if (myShip && mapUI && spawned) mapUI.revealAt(px, pz); // fog unlocks as you sail — also while the chart is closed; wait for the first authoritative fix so the origin never gets charted
 
   // buoyancy: 5 wave samples → heave/pitch/roll on damped springs
