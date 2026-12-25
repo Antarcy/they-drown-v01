@@ -163,12 +163,26 @@ const KINDS = {
   squid:     { modelTy: 13, hp: 80,  dmg: 10, spd: 0.70, loot: 30,  name: 'Giant Squid', monster: true },
   kraken:    { modelTy: 11, hp: 600, dmg: 20, spd: 0.45, loot: 300, name: 'Kraken',      monster: true, boss: true },
 };
-// which kinds spawn in each depth layer (index = layer id)
+// which kinds spawn in each depth layer (index = layer id). M7: 15 layers —
+// rookie prey on the outer bands, monsters mid-map, kraken/dragon country on
+// the two innermost layers. Layer 0 (safe tips) never spawns (the playerSafe
+// gate covers it); its pool is defensive only.
 const LAYER_KINDS = [
-  ['wanderer', 'corsair'],                                       // 0 Shallows — rookie prey (outside sanctuaries only)
-  ['wanderer', 'corsair', 'smuggler', 'shark', 'shark'],         // 1 Patrols
-  ['corsair', 'privateer', 'serpent', 'squid', 'shark'],         // 2 Deep
-  ['privateer', 'viking', 'kraken', 'dragon'],                   // 3 Abyss (kraken = boss)
+  ['wanderer'],                                     // 0 safe tips (defensive — never used)
+  ['wanderer', 'corsair', 'shark'],                 // 1
+  ['wanderer', 'corsair', 'smuggler', 'shark'],     // 2
+  ['corsair', 'smuggler', 'privateer', 'shark'],    // 3
+  ['corsair', 'smuggler', 'privateer', 'viking'],   // 4
+  ['smuggler', 'privateer', 'viking', 'serpent'],   // 5
+  ['privateer', 'viking', 'serpent', 'squid'],      // 6
+  ['viking', 'serpent', 'squid', 'dragon'],         // 7
+  ['serpent', 'squid', 'dragon', 'shark'],          // 8
+  ['privateer', 'viking', 'serpent', 'squid', 'dragon'], // 9
+  ['viking', 'serpent', 'squid', 'dragon'],         // 10
+  ['serpent', 'squid', 'dragon', 'kraken'],         // 11 first krakens
+  ['squid', 'dragon', 'kraken'],                    // 12
+  ['viking', 'serpent', 'dragon', 'kraken'],        // 13
+  ['serpent', 'dragon', 'kraken'],                  // 14 endgame
 ];
 
 // ---------- micro-bosses (elites): one per contested layer (1-14) ----------
@@ -762,7 +776,7 @@ function spawnEnemy(p, kindKey, x, z) {
     pve: true, ty: 'e', kind: kindKey, modelTy: K.modelTy, monster: !!K.monster, boss: !!K.boss,
     id: 'e' + nextId++, x, z, h: Math.random() * 6.28, sp: 0,
     hp: K.hp, hpMax: K.hp, lv, layer, faction: (p.faction + 1 + Math.floor(Math.random() * 2)) % 3,
-    loot: K.loot, dmg: K.dmg, spd: K.spd, n: K.name,
+    loot: Math.round(K.loot * LAYERS[layer].loot), dmg: K.dmg, spd: K.spd, n: K.name, // M7: loot scales with depth
     wob: Math.random() * 6.28, lastFire: 0, aggro: false, wpt: null, wptT: 0, rollT: 5 + Math.random() * 5, contactAt: 0,
   };
   p.pve.push(e);
@@ -793,8 +807,8 @@ function pveStep(p) {
     if (e.monster) { monsterAI(p, e, d, now, playerSafe); continue; }
     // --- ship AI: wander like traffic, provoke, then chase & fire back ---
     const spd = (8 + e.lv * 0.35) * e.spd;
-    if (!e.aggro && !playerSafe && p.loot > 0 && d < (e.layer >= 2 ? 300 : 450)) {
-      if (e.layer === 1) {
+    if (!e.aggro && !playerSafe && p.loot > 0 && d < (e.layer >= 9 ? 300 : 450)) {
+      if (e.layer <= 3) { // M7: rookie bands only sometimes provoke (was layer 1 only)
         e.rollT = (e.rollT || 0) - DT;
         if (e.rollT < 0) { e.rollT = 5; if (Math.random() < 0.3) e.aggro = true; }
       } else e.aggro = true;
