@@ -584,8 +584,9 @@ async function main() {
   {
     const isl = ISLANDS[A.faction];
     // after S2 A is wherever the last kill happened; sail back inside the dock
-    // radius so the first (docked-only) upgrade is valid.
-    await sailTo(A, isl.x, isl.z + 200, 60000, 90);
+    // radius so the first (docked-only) upgrade is valid. Generous timeout: a
+    // head-into-wind leg only makes ~2-4 m/s (SAIL_POLAR eff~0.35 upwind).
+    await sailTo(A, isl.x, isl.z + 200, 150000, 90);
     await A.waitSnap(2000);
     // hull upgrade with the 200 starting coins: cost 150 -> coins 50, hp 100->115
     const coinsBefore = A.co;
@@ -605,7 +606,7 @@ async function main() {
     // not-docked rejection: sail away from the island, then try to upgrade.
     // 500m out clears the 300m dock radius but stays inside the reef ring, so
     // this probe needs no gap traversal.
-    await sailTo(A, isl.x, isl.z + 500, 30000, 90); // leave the dock radius
+    await sailTo(A, isl.x, isl.z + 500, 120000, 90); // leave the dock radius
     await sleep(500);
     const ndIdx = A.events.length;
     A.send({ t: 'upgrade', up: 'sails' });
@@ -616,7 +617,9 @@ async function main() {
     A.disconnect(); await sleep(900);
     sqlSetStats(A.captain, { coins: 10000 });
     await A.reconnect();
-    await sailTo(A, isl.x, isl.z + 200, 60000, 90); // back to dock
+    // back to dock; long timeout because this leg is often head-into-wind and
+    // the bot only closes ~2-4 m/s upwind (needs ~200m to re-enter the 300m dock radius).
+    await sailTo(A, isl.x, isl.z + 200, 180000, 90);
     await sleep(400);
     let allUp = true;
     for (const track of ['sails', 'cannons', 'hold', 'crew']) {
@@ -630,10 +633,20 @@ async function main() {
     // (A is now cannons lv1; measure lv1 damage, then we already know lv0 base.)
     A.setAuto(false);
     const isl2 = ISLANDS[A.faction];
-    const sp1 = await adminSpawn(A.captain, 'wanderer', isl2.x + 260, isl2.z + 60);
+    // spawn close to the docked bot so the probe closes the gap quickly even
+    // against a headwind (the old +260/+60 spot left ~400m to close).
+    const sp1 = await adminSpawn(A.captain, 'wanderer', isl2.x + 200, isl2.z + 100);
     if (sp1.status === 200) {
+      // wait for the wanderer to appear in a snapshot before engaging
+      let wSeen = null;
+      const pollT0 = Date.now();
+      while (Date.now() - pollT0 < 8000) {
+        wSeen = A.getEnt((e) => e.ty === 1);
+        if (wSeen) break;
+        await sleep(100);
+      }
       const idx = A.events.length;
-      await killEnemy(A, (e) => e.ty === 1, { timeoutMs: 40000, standOff: 130 });
+      const killed = await killEnemy(A, (e) => e.ty === 1, { timeoutMs: 90000, standOff: 130 });
       const hits = A.events.slice(idx).filter((e) => e.k === 'hit');
       const d1 = hits.length ? hits[0].d : 0;
       // expected lv1 cannons damage with A's current level: (8 + lv*0.8) * (1+0.08)
@@ -646,7 +659,7 @@ async function main() {
     A.disconnect(); await sleep(900);
     sqlSetStats(A.captain, { coins: 100000 });
     await A.reconnect();
-    await sailTo(A, isl.x, isl.z + 200, 60000, 90);
+    await sailTo(A, isl.x, isl.z + 200, 180000, 90);
     await sleep(400);
     for (let i = 0; i < 4; i++) { // sails already lv1 -> push to lv5
       A.send({ t: 'upgrade', up: 'sails' });
