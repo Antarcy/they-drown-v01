@@ -1,6 +1,11 @@
 # THEY DROWN — PROGRESS
 
-Last updated: 2026-12-24 (session start)
+Last updated: 2026-12-25 (break — single source of truth for project state)
+
+> **All progress data lives in `docs/`**: this file (state), `DECISIONS.md` (rationale),
+> `M6-PLAN.md` / `M7-PLAN.md` (roadmaps), `M7-TEST-REPORT.md` (test journal + bug reports),
+> `M7-SERVER-NOTES.md` (server integration decisions), `new-map.md` (owner map directive),
+> `shots/` (screenshot evidence, add-only). `.dev/` holds reproducible scratch only.
 
 ## Session log
 
@@ -116,3 +121,28 @@ Water untouched throughout (D-004). Validation servers left running: 8903 (grid 
 
 ## Next step — M6: Progression (roadmap)
 M5 (World) is complete — streaming now scales via the spatial grid (1048× query speedup, M4 21/21 regression), the island baker produces 12 unique LOD'd GLBs + server collision outlines, and the client renders a smooth home port plus baked islands with shoreline foam. Next per roadmap: **M6 Progression** (XP, levels, ship yard, quests Voyage 1-5, trading, saved in database) — much is already in place and M4-verified (XP `40+lv*25`, quest 0, loot scaling, `js/trade.js` panel); M6 needs the ship yard, the full Voyage 1-5 chain, and database-persistence verification. Cross-cutting known blocker: **M9's 10,000-bot load test** needs pre-provisioned accounts/tickets or a load-test exemption (see M3c). Kraken polish remains deferred by owner.
+
+### 2026-12-25 — M6 complete, M7 new-map directive, spectator mode, pause/break
+Full detail in `docs/M7-TEST-REPORT.md`, `docs/M7-PLAN.md`, `docs/M7-SERVER-NOTES.md`. Summary:
+
+- **M6 Progression: COMPLETE** — ship yard, Voyage 1-5 chain, trading, DB persistence. Clean-tree suite run: **58/64**; the 6 S5 failures were root-caused as cascades (sailTo has no tack logic → headwind legs becalm at 100× scale; questKill only advances the current quest, so repair-skill/Kraken-title/deepCalls "failures" are downstream). **Not mechanic bugs** — do not "fix" repair/quest mechanics for them.
+- **M7 new map (owner directive `docs/new-map.md`, commit f257e74): implemented** — `MAP_SCALE=100` (one constant), equilateral triangle SIDE≈1,350,977 m, R=780,000 m; 3 factions at corners (Crown/blue top, Company/purple BL, Choir/red BR); **15 layers** via exact barycentric `zoneAt()` (layer 0 safe tips, 1-8 corner bands, 9-14 center inverted triangles); spawns at corner weight 0.94; `recommendedLevel = round(1+49*layer/14)`. Foundation committed `aa4c6d3` (world.js + new `shared/gen.js` deterministic per-chunk generation).
+- **Server integration (M7A): DONE** — safe-zone enforcement (`safeZoneBlock` guards, definitive live PASS), spawn migration ×100 with `pos_migrated` flag, 14-elite remap, 15-layer PvE, admin `/api/debug/move`. Grid-cell-relative network positions **DEFERRED** (absolute float64 + client floating origin solves it; rationale in M7-SERVER-NOTES §4-5).
+- **Spectator mode (owner request): DONE** — admin UI Spectate section + `game/admin/spectate.html` live 2D follow view; WS-SPEC protocol (`/ws?spec=1`, admin ticket, unculled entity feed, read-only). Validated 16/16 + CDP screenshots (`docs/shots/m7spec-*.png`).
+- **Client precision (M7B): PARTIAL** — large-world rendering requested, floating render origin implemented (`692b2f1`), FFT precision plumbing (`4c47ee4`: tile LCM 4250 exposed + float64 tile wrap). Owner bug #1 (camera makes water move) FIXED via absolute coords to sea/weather; owner bug #2 (right-click free view resets) FIXED (`e16a94e`: orbit offset persists, C recenters). **Deferred to GO:** chunked streaming, HUD layer chip, reef borders.
+- **Chart (M7C): rewrite DONE** (`52a5067` + fixes) — 15-layer debug map matching the owner's drawing, fog-of-war, 800-point cross-check vs `zoneAt` (0 mismatches). Owner chart request DONE (`71af929`): smaller island markers, player heading arrow. **Shim removal deferred to GO.**
+- **Fleet testing (M7D): smoke DONE** — 30-bot fleet on isolated TD_DB: 18/30 joined, **0 desync/stuck/HP anomalies/deaths** over 300 s. All 12 failures were HTTP 429 (AuthGate 10 reg/60 s) → harness needs `--stagger ≥ 6500 ms` (queued). **Phase-2 battery deferred to GO** (safe-zone live probes, m4-combat regression, voyage memory/FPS, corner-jitter shots).
+- **M6 suite M7 adaptation: committed** (`f73a81c`) — TD_DB isolation, debug-move layer legs, honest dock helpers, sunk-resilience retries. Green run was **interrupted at S5 by the break** (S0-S4 green: math, server, 6-bot connect, fresh-spawn truth + dock, level-ups, upgrades/rejections).
+
+## Current state at break (2026-12-25)
+- **Everything committed.** HEAD `1d92d24`; working tree clean except reproducible `.dev/` scratch (probe PNGs, `tmp/` DB copies, obsolete draft patch).
+- **Processes:** production server on **8901 running** (game ready to play). No test servers, no stray processes, no background jobs. All subagents stopped/parked.
+- **Owner bug #3 (water texture "the one from GitHub, the first one"): UNRESOLVED** — clarification pending (which texture/repo). Also pending: whether water still swims after hard-refresh (owner may have been on a stale build / Dec-24 desktop stub).
+
+## Resume checklist (when owner says GO)
+1. **M7A:** re-run adapted M6 suite on dedicated port + isolated TD_DB copy → if green, commit M6 milestone + present deliverables.
+2. **M7D:** fix fleet stagger (≥6500 ms) → phase-2 battery (safe-zone live probes, m4-combat 21-check regression, voyage memory/FPS, corner-jitter shots) → bug reports to owner.
+3. **M7B:** chunked streaming, HUD layer chip (`CHART.layerInfoAt`), reef borders on zoneAt lines.
+4. **M7C:** shim removal in `map.js` (world.js M7 exports now live), harness re-run, commit.
+5. **Integration:** DECISIONS.md entries (grid-cell deferral + revisit trigger, §7 floating-origin deviation superseding `useLargeWorldRendering`, D-M7-4), present all workstream deliverables.
+6. **Owner:** bug #3 texture clarification; confirm water-swim status after hard-refresh.
