@@ -9,6 +9,8 @@ import { WebSocketServer } from 'ws';
 import { MAP, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, distToHome, xpForLevel, rocks, CANNONS, effFromCos, LAYERS, layerAt, isSafe, QUESTS, SKILLS, cannonCount, DEFAULT_CANNON, GOODS, CARGO_CAP, buyPrice, sellPrice, inSanctuary, reefBlock } from '../shared/world.js';
 // M3a accounts (SPEC §9.1, D-006/D-007): all account logic lives in auth.js
 import { handleAuthApi, handleAccountLogin, AUTH_PATHS, consumeTicket, getAccountById, TICKET_TTL_MS } from './auth.js';
+// M5 streaming: uniform spatial hash grid for interest queries (snapshots + events)
+import { SpatialGrid } from './spatial.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const GAME = path.join(ROOT, '..');
@@ -199,6 +201,25 @@ const players = new Map(); // id -> player
 let nextId = 1;
 const sessions = new Map(); // admin session token -> expiry
 for (const def of ELITE_DEFS) elites.push(makeElite(def)); // elites need ids from nextId
+
+// ---------- M5 streaming: spatial hash grids ----------
+// One grid per interest class, rebuilt every tick from CURRENT positions.
+// Cell size 800 = the snapshot interest radius → an 800m query touches a 3x3
+// neighborhood instead of scanning every entity (O(N²) → ~O(local)). Grids
+// only narrow candidates: every call site still applies the exact Euclidean
+// distance test, so results are bit-identical to the old brute-force loops.
+const gridPlayers = new SpatialGrid(800);
+const gridPve = new SpatialGrid(800);
+const gridElites = new SpatialGrid(800);
+function rebuildGrid() {
+  gridPlayers.clear(); gridPve.clear(); gridElites.clear();
+  for (const p of players.values()) gridPlayers.insert(p.id, p.x, p.z, p);
+  // PvE is indexed by ENTITY position (not owner position) — S4: a ship owned
+  // by a far player but within interest range of p must still be visible.
+  for (const p of players.values()) for (const e of p.pve) gridPve.insert(e.id, e.x, e.z, e);
+  for (const e of elites) if (!e.dead) gridElites.insert(e.id, e.x, e.z, e);
+}
+rebuildGrid(); // prime before the first tick so early events have a grid
 
 // ---------- http + static + admin REST ----------
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.bin': 'application/octet-stream', '.wgsl': 'text/plain', '.exr': 'application/octet-stream', '.env': 'application/octet-stream', '.hdr': 'application/octet-stream', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.db': 'application/octet-stream' };
@@ -851,25 +872,28 @@ setInterval(() => {
     }
     eliteAI(e, nowMs);
   }
-  // 15Hz snapshots with 3x3 interest (800m)
+  // 15Hz snapshots with 3x3 interest (800m) — M5: the spatial grid narrows
+  // candidates to the local neighborhood; the exact < 800 tests below keep the
+  // result set identical to the old brute-force loops (same fields, same flags).
+  rebuildGrid();
   for (const p of players.values()) {
     const ents = [];
-    for (const q of players.values()) {
+    for (const c of gridPlayers.queryRadius(p.x, p.z, 800)) {
+      const q = c.obj;
       if (q.id === p.id) continue;
       if (Math.hypot(q.x - p.x, q.z - p.z) < 800) ents.push({ i: q.id, x: r1(q.x), z: r1(q.z), h: r2(q.h), sp: r1(q.sp), f: q.faction, lv: q.lv, hp: Math.round(q.hp), hm: 100, ty: 0, n: q.name });
     }
     // S4: include PvE from ALL players in interest range (deduped) — fixes invisible-PvE-you're-shooting desync
     const seenPve = new Set();
-    for (const q of players.values()) {
-      for (const e of q.pve) {
-        if (seenPve.has(e.id)) continue;
-        seenPve.add(e.id);
-        if (Math.hypot(e.x - p.x, e.z - p.z) < 800) ents.push({ i: e.id, x: r1(e.x), z: r1(e.z), h: r2(e.h), sp: r1(e.sp), f: e.faction, lv: e.lv, hp: Math.round(e.hp), hm: e.hpMax, ty: e.modelTy, m: e.monster ? 1 : 0, b: e.boss ? 1 : 0, n: e.n });
-      }
+    for (const c of gridPve.queryRadius(p.x, p.z, 800)) {
+      const e = c.obj;
+      if (seenPve.has(e.id)) continue;
+      seenPve.add(e.id);
+      if (Math.hypot(e.x - p.x, e.z - p.z) < 800) ents.push({ i: e.id, x: r1(e.x), z: r1(e.z), h: r2(e.h), sp: r1(e.sp), f: e.faction, lv: e.lv, hp: Math.round(e.hp), hm: e.hpMax, ty: e.modelTy, m: e.monster ? 1 : 0, b: e.boss ? 1 : 0, n: e.n });
     }
     // elites (micro-bosses): global, flagged with el:1 + en:name
-    for (const e of elites) {
-      if (e.dead) continue;
+    for (const c of gridElites.queryRadius(p.x, p.z, 800)) {
+      const e = c.obj;
       if (Math.hypot(e.x - p.x, e.z - p.z) < 800) ents.push({ i: e.id, x: r1(e.x), z: r1(e.z), h: r2(e.h), sp: r1(e.sp), f: e.faction, lv: e.lv, hp: Math.round(e.hp), hm: e.hpMax, ty: e.modelTy, m: e.monster ? 1 : 0, b: 0, el: 1, en: e.n });
     }
     send(p, { t: 'snap', s: ents, px: r1(p.x), pz: r1(p.z), h: r2(p.h), sp: r1(p.sp), hp: Math.round(p.hp), xp: p.xp, loot: p.loot, q: [p.qIdx, p.qProg], sk: p.skillCd, au: p.auto ? 1 : 0, ly: layerAt(p.x, p.z), co: p.coins, cg: Object.entries(p.cargo).filter(([, qty]) => qty > 0).map(([g, qty]) => [+g, qty]), dk: p.dk });
@@ -884,9 +908,22 @@ setInterval(() => { for (const p of players.values()) if (p.name) save(p); }, 50
 const r1 = (v) => Math.round(v * 10) / 10;
 const r2 = (v) => Math.round(v * 100) / 100;
 function broadcastEv(e, except) {
-  for (const p of players.values()) {
+  // M5: grid query narrows to the 900m neighborhood; the exact distance test
+  // and the `except` skip match the old brute-force loop. A missing position
+  // fell back to the viewer's own coords (`e.x ?? p.x` → distance 0 → everyone
+  // passes), so keep that path explicit instead of querying the grid.
+  const ex = e.x ?? null, ez = e.z ?? null;
+  if (ex == null || ez == null) {
+    for (const p of players.values()) {
+      if (p === except) continue;
+      if (Math.hypot(p.x - (ex ?? p.x), p.z - (ez ?? p.z)) < 900) send(p, { t: 'ev', e });
+    }
+    return;
+  }
+  for (const c of gridPlayers.queryRadius(ex, ez, 900)) {
+    const p = c.obj;
     if (p === except) continue;
-    if (Math.hypot(p.x - (e.x ?? p.x), p.z - (e.z ?? p.z)) < 900) send(p, { t: 'ev', e });
+    if (Math.hypot(p.x - ex, p.z - ez) < 900) send(p, { t: 'ev', e });
   }
 }
 

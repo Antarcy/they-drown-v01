@@ -78,6 +78,15 @@ if (engine.getCaps().supportComputeShaders) {
     // shoreline foam: islands + rocks feed the depth renderer
     fftSea.depthRenderer.getDepthMap().renderList.push(
       ...scene.meshes.filter((m) => /^(isl|rockBase|foamBase)/.test(m.name)));
+    // M5: baked islands load asynchronously (after the list above is seeded) —
+    // push each one's LOD meshes into the depth map when it arrives, so they get
+    // shoreline foam too. world.js renames them to islBaked_* and fires this event.
+    window.addEventListener('td-island-loaded', (e) => {
+      if (fftSea && e.detail && Array.isArray(e.detail.meshes)) {
+        const rl = fftSea.depthRenderer.getDepthMap().renderList;
+        for (const m of e.detail.meshes) if (!rl.includes(m)) rl.push(m);
+      }
+    });
   } catch (e) {
     console.warn('FFT ocean failed — Gerstner fallback', e);
     fftSea = null;
