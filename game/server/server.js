@@ -415,6 +415,26 @@ async function api(req, res, u) {
     const e = spawnEnemy(pl, kindKey, x, z);
     return res.end(JSON.stringify({ ok: true, id: e.id, kind: e.kind, x: e.x, z: e.z, lv: e.lv }));
   }
+  // M7A test/QA aid: teleport an ONLINE player. At 100x map scale the old
+  // sail-everywhere test legs are no longer time-feasible (e.g. layer 2 is
+  // ~2 h of real sailing), so the progression suite uses this for its
+  // reach-layer legs. Admin-only (x-admin session token). Validates the target
+  // lies inside the world; resets sail/dock state; the next tick's layer and
+  // quest checks pick the new position up naturally. Optional {dock:<islandIdx>}
+  // parks the ship just off an island's south face (inside docking range) for
+  // trade/quest tests.
+  if (req.method === 'POST' && p === '/api/debug/move') {
+    const b = await readBody(req);
+    const pl = [...players.values()].find((q) => q.name === b.name);
+    if (!pl) { res.writeHead(404); return res.end(JSON.stringify({ ok: false, err: 'player not online' })); }
+    let x = +b.x, z = +b.z;
+    if (typeof b.dock === 'number' && ISLANDS[b.dock]) { const isl = ISLANDS[b.dock]; x = isl.x; z = isl.z + isl.r + 80; }
+    if (!isFinite(x) || !isFinite(z)) { res.writeHead(400); return res.end(JSON.stringify({ ok: false, err: 'x/z (or dock idx) required' })); }
+    if (!inTriangle(x, z, 0) || !zoneAt(x, z)) { res.writeHead(400); return res.end(JSON.stringify({ ok: false, err: 'target outside the world' })); }
+    pl.x = x; pl.z = z; pl.sp = 0; pl.vx = 0; pl.vz = 0; pl.dk = -1; pl.lastDk = -1;
+    save(pl);
+    return res.end(JSON.stringify({ ok: true, x, z, layer: layerAt(x, z) }));
+  }
   res.writeHead(404); res.end(JSON.stringify({ ok: false }));
 }
 
