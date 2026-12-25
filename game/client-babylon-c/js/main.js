@@ -6,6 +6,7 @@
 import { MAP, FACTIONS, ISLANDS, xpForLevel, CANNONS, effFromCos, LAYERS, layerAt, QUESTS, SKILLS, CARGO_CAP, inSanctuary } from '/shared/world.js';
 import { createSea, waveY as seaWaveY } from './sea.js';
 import { createFFTOcean } from './fftsea.js';
+import { createRTSCamera } from './camera.js';
 import { buildWorld } from './world.js';
 import { spawnAsset, assetBounds } from './models.js';
 import { ShipNet, Shots, buildSloop, preloadSloop, preloadAllModels, createWake } from './ships.js';
@@ -86,11 +87,14 @@ const ipc = scene.imageProcessingConfiguration;
 ipc.toneMappingEnabled = true;
 ipc.toneMappingType = BABYLON.ImageProcessingConfiguration.TONEMAPPING_ACES;
 ipc.exposure = 1.12;
-const camera = new BABYLON.FreeCamera('cam', new BABYLON.Vector3(0, 105, -80), scene);
-camera.fov = 55 * Math.PI / 180; // vertical fov, same as the Three camera
-camera.minZ = 1;
-camera.maxZ = 6000;
-camera.setTarget(BABYLON.Vector3.Zero());
+// RTS orbit camera (rebuilt from zero): circles the ship, right-drag to rotate,
+// wheel to zoom, C to re-center, quick right-click to inspect. See ./camera.js.
+const cam = createRTSCamera(scene, canvas, {
+  onQuickClick: (e) => inspect(e),     // quick right-click still inspects ships
+  shakeEnabled: () => settings.shake,  // respect the settings toggle
+});
+const camera = cam.camera;             // everything downstream keeps using `camera`
+const _camTgt = new BABYLON.Vector3(); // scratch: ship position in render space, fed to cam.update
 addEventListener('resize', () => engine.resize());
 
 // ---------- M7B: floating render origin (directive §7 "technology that must follow the size") ----------
@@ -348,9 +352,6 @@ let weatherNow = { state: 'BREEZE', wd: 0, ws: 9, amp: 1, fog: 0.35, shadow: 450
 const keys = {};
 const xh = document.getElementById('xh');
 let lastAim = null;
-// Right-drag orbit camera: hold the right button and drag to swing around the ship;
-// a quick right-click (no drag) still inspects. yaw/pitch glide home on release.
-const orbit = { active: false, dragged: false, pid: -1, startX: 0, startY: 0, lastX: 0, lastY: 0, yaw: 0, pitch: 0, yawT: 0, pitchT: 0 };
 let mapUI = null; // chart map (M) — created below, guarded in handlers until then
 addEventListener('mousemove', (e) => {
   lastAim = e;
@@ -508,7 +509,7 @@ addEventListener('keydown', (e) => {
   if (!myShip) return; // in-game only — same guard as the map (M)
   if (e.code === 'KeyB') shipyardUI.toggle();
   else if (e.code === 'KeyJ') questUI.toggle();
-  else if (e.code === 'KeyC') { orbit.yawT = 0; orbit.pitchT = 0; } // M7D bug 2: explicit re-center of the free view
+  else if (e.code === 'KeyC') cam.recenter(); // M7D bug 2: explicit re-center of the free view
   else if (e.code === 'Escape') { shipyardUI.close(); questUI.close(); }
 });
 // Block the browser context menu (capture phase) so a held right-button drag is never
@@ -519,45 +520,13 @@ document.addEventListener('contextmenu', (e) => {
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'A')) return;
   e.preventDefault();
 }, true);
-// Right-drag orbit via pointer events: setPointerCapture keeps the drag alive even if
-// the cursor leaves the canvas, and a held right button registers reliably in every
-// browser. Left-click fire stays on mousedown below (untouched).
-canvas.addEventListener('pointerdown', (e) => {
-  if (e.button !== 2) return; // left button is handled by mousedown
-  orbit.active = true; orbit.dragged = false; orbit.pid = e.pointerId;
-  orbit.startX = orbit.lastX = e.clientX;
-  orbit.startY = orbit.lastY = e.clientY;
-  try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* capture is an enhancement — window listeners below cover the drag if it fails */ }
-  e.preventDefault();
-});
+// Left-click fire. The right button belongs to the RTS orbit camera (camera.js),
+// which owns its own pointer handlers; `cam.dragging` blocks an accidental fire
+// while the player is swinging the view around the ship.
 canvas.addEventListener('mousedown', (e) => {
-  if (e.button === 2) return; // right button is the orbit, handled by pointerdown
-  if (orbit.active) return; // no accidental fire while orbit-dragging
+  if (e.button === 2) return; // right button is the orbit camera, handled by camera.js
+  if (cam.dragging) return; // no accidental fire while orbit-dragging
   if (myShip) fire(e);
-});
-addEventListener('pointermove', (e) => {
-  if (!orbit.active || e.pointerId !== orbit.pid) return; // only the orbiting pointer drives it
-  const dx = e.clientX - orbit.lastX, dy = e.clientY - orbit.lastY;
-  orbit.lastX = e.clientX; orbit.lastY = e.clientY;
-  if (Math.abs(e.clientX - orbit.startX) + Math.abs(e.clientY - orbit.startY) > 6) orbit.dragged = true;
-  orbit.yawT -= dx * 0.005;
-  orbit.pitchT = Math.max(-0.75, Math.min(0.5, orbit.pitchT + dy * 0.004));
-});
-addEventListener('pointerup', (e) => {
-  if (!orbit.active || e.button !== 2 || e.pointerId !== orbit.pid) return;
-  orbit.active = false; orbit.pid = -1;
-  try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
-  if (!orbit.dragged) inspect(e); // quick right-click = inspect
-  // M7D bug 2: free view PERSISTS after release (owner request) — the yaw/pitch
-  // offset stays where the player left it; press C to re-center on the follow cam.
-});
-// If the browser cancels the pointer (OS gesture, etc.) the drag is over — reset so the
-// camera can never stay latched in orbit mode.
-addEventListener('pointercancel', (e) => {
-  if (!orbit.active || e.pointerId !== orbit.pid) return;
-  orbit.active = false; orbit.pid = -1;
-  // M7D bug 2: cancel only un-latches the drag — the player's view offset persists
-  // (same as pointerup); C re-centers.
 });
 
 // ---------- chart map (M) ----------
@@ -997,7 +966,7 @@ function onEv(e) {
       const fl = document.getElementById('flash');
       fl.style.opacity = 1;
       setTimeout(() => (fl.style.opacity = 0), 180);
-      loop.shake = 1;
+      cam.addShake(1);
     }
   } else if (e.k === 'sink') { shots.splash(e.x, e.z); sound.splash(); if (e.g) toast('Sunk! +' + e.g + ' loot'); }
   else if (e.k === 'loot') { sound.pickup(); toast('+' + e.g + ' gold'); }
@@ -1030,7 +999,7 @@ function onEv(e) {
     deepCalls(e.x, e.z, e.r);
     toast('🐙 The Deep Calls! ' + e.hit + ' target' + (e.hit === 1 ? '' : 's') + ' slammed', 2200);
     sound.splash();
-    loop.shake = 1;
+    cam.addShake(1);
   }
 }
 function setWeather(w) {
@@ -1070,14 +1039,6 @@ function toast(msg, ms) {
 
 // ---------- main loop ----------
 let lastT = performance.now(), rockT = 0;
-// M1 visual pass: lower, closer follow cam so horizon/sky/islands frame the ship
-// (was 0,105,-80 ≈ 53° down — sky and horizon never entered frame).
-const camOff = new BABYLON.Vector3(0, 30, -80);
-// Orbit camera basis derived from the default follow offset (spherical around the ship):
-// R = distance, E0 = elevation, A0 = azimuth. yaw/pitch offsets rotate this basis.
-const ORBIT_R = camOff.length();
-const ORBIT_E0 = Math.asin(camOff.y / ORBIT_R);
-const ORBIT_A0 = Math.atan2(camOff.x, camOff.z);
 const windVec = (wd) => ({ x: Math.sin(wd), z: Math.cos(wd) });
 function loop() {
   const now = performance.now();
@@ -1196,31 +1157,10 @@ function loop() {
   updSkillbar();   // cooldown sweeps + lock/active states
   if (now - rockT > 500) { rockT = now; world.streamRocks(px, pz); } // vC cadence
 
-  // camera lead-in: drift ahead of velocity (Deep: biggest feel upgrade) + hit shake
-  const sp0 = myShip ? myShip.userData.sp || 0 : 0;
-  const leadT = myShip
-    ? new BABYLON.Vector3(Math.sin(myShip.rotation.y) * sp0 * 0.5, 0, Math.cos(myShip.rotation.y) * sp0 * 0.5)
-    : new BABYLON.Vector3();
-  if (leadT.length() > 45) leadT.normalize().scaleInPlace(45);
-  loop.lead = loop.lead || new BABYLON.Vector3();
-  BABYLON.Vector3.LerpToRef(loop.lead, leadT, 0.06, loop.lead);
-  loop.shake = Math.max(0, (loop.shake || 0) - dt * 6);
-  const sh = settings.shake ? loop.shake * 1.5 : 0;
-  // Right-drag orbit: smoothly swing the follow offset around the ship; glide home on release.
-  const oK = Math.min(1, dt * 10);
-  orbit.yaw += (orbit.yawT - orbit.yaw) * oK;
-  orbit.pitch += (orbit.pitchT - orbit.pitch) * oK;
-  const oE = Math.max(0.12, Math.min(1.45, ORBIT_E0 + orbit.pitch));
-  const oA = ORBIT_A0 + orbit.yaw;
-  const oX = ORBIT_R * Math.cos(oE) * Math.sin(oA);
-  const oZ = ORBIT_R * Math.cos(oE) * Math.cos(oA);
-  const oY = ORBIT_R * Math.sin(oE);
-  camera.position.set(
-    rx + oX + loop.lead.x + (Math.random() - 0.5) * sh, // M7B: render-space camera — small float32 values even at 780 km
-    oY,
-    rz + oZ + loop.lead.z + (Math.random() - 0.5) * sh
-  );
-  camera.setTarget(new BABYLON.Vector3(rx + loop.lead.x * 0.5, 0, rz + loop.lead.z * 0.5));
+  // RTS orbit camera: swing around the ship (right-drag), zoom (wheel), hit-shake.
+  // Target is the ship's RENDER-space position (M7B) — small float32 values even at 780 km.
+  _camTgt.set(rx, 0, rz);
+  cam.update(dt, _camTgt);
 
   // HUD — depth-layer badge + zone line (triangular bands, same layer each side)
   if (myShip) {
