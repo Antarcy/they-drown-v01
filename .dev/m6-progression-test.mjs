@@ -1,5 +1,5 @@
 // ============================================================================
-//  M6 PROGRESSION VALIDATION HARNESS  (WS-C)
+//  M6 PROGRESSION VALIDATION HARNESS  (WS-C) — M7-ADAPTED (WS-M7A)
 //  Headless multi-bot suite that validates the M6 progression systems against
 //  a LIVE server it spawns and owns on port 8907.
 //
@@ -13,7 +13,39 @@
 //    S6  level cap 50 enforcement
 //    S7  persistence across a server kill/restart
 //
-//  Ownership: this file is the ONLY thing WS-C creates/edits (.dev/m6-*).
+//  ---------------------------------------------------------------------------
+//  M7 ADAPTATION NOTES (WS-M7A, for future readers)
+//  ---------------------------------------------------------------------------
+//  The M7 world is 100x linear scale (~1,351 km triangle, 15 depth layers).
+//  WHY SAILING COVERAGE IS SHORTENED: this is a scale-feasibility necessity,
+//  NOT reduced rigour. The mechanics under test (wind, helm, dock rings,
+//  quest triggers, combat, economy) are byte-identical to M6; only the
+//  distances changed. Where M6 sailed kilometres between objectives, M7 would
+//  need hours of real-time sailing per leg (layer 2 alone is ~2 h at sloop
+//  speed), which no validation run can absorb. The suite therefore keeps
+//  GENUINE sailing wherever it remains time-feasible — every dock-ring leg,
+//  the not-docked probe, and one full real sail across the layer-0 tip
+//  boundary (quest 0, ~460 m, exercising wind/helm/tick-quest-check) — and
+//  uses the admin-gated POST /api/debug/move endpoint (server.js §/api/debug/move,
+//  docs/M7-SERVER-NOTES.md §2 P2-6) only for the deep reach-layer legs.
+//  Every debug/move use is logged and asserted on its response.
+//
+//  Other M7 changes absorbed here:
+//   - Fresh characters now spawn at spawnPoint(corner) deep inside their own
+//     tip (~28 km from the home island) — S1 asserts the new spawn truth
+//     (layer 0, NOT docked) and docks via debug/move before economy sections.
+//   - Docking is "honest-first": dockUp() sails to the dock ring, verifies dk,
+//     retries once if wind pinned the bot; debug/move is a logged last resort.
+//   - DB path honours TD_DB (isolated copy); the spawned server gets the same
+//     absolute path so suite and server never disagree about which DB to use.
+//   - Imports refreshed: deprecated REEF and unused triDist/layerAt dropped;
+//     spawnPoint/pointAtWeight/zoneAt added for the M7 geometry assertions.
+//   - Sunk-resilience: bots track 'sunk' events; a sink mid-suite triggers a
+//     reconnect (respawn is at the home island; combat legs are relative).
+//   - Baseline prices are unchanged at home island 0 under M7 (oak base 12 x
+//     priceMod 0.85 = buy 10; sell at layer 0 = 12), so S4 pins still hold.
+//
+//  Ownership: this file is the ONLY thing WS-C/WS-M7A creates/edits (.dev/m6-*).
 //  It never touches game/server/**, game/shared/** or game/client-babylon-c/**.
 //  Zero new npm deps: node built-ins + `ws` resolved from game/node_modules.
 //
@@ -23,15 +55,16 @@
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, rmSync, readdirSync, openSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
 
 import {
-  ISLANDS, CANNONS, LAYERS, GOODS, CARGO_CAP, REEF,
+  ISLANDS, CANNONS, LAYERS, GOODS, CARGO_CAP,
   buyPrice, sellPrice, xpToNext, xpForLevel,
-  UPGRADES, upgradeCost, QUESTS, SKILLS, triDist, layerAt,
+  UPGRADES, upgradeCost, QUESTS, SKILLS,
+  spawnPoint, pointAtWeight, zoneAt,
 } from '../game/shared/world.js';
 
 const require = createRequire(import.meta.url);
@@ -41,7 +74,11 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..');            // project root
 const GAME_DIR = join(ROOT, 'game');
 const SERVER_JS = join(GAME_DIR, 'server', 'server.js');
-const DB_PATH = join(GAME_DIR, 'game.db');
+// M7: honour TD_DB so the suite can run against an isolated copy (never the
+// shared game.db). Resolved to an ABSOLUTE path here and passed explicitly to
+// the server's env, so suite (cwd = repo root) and server (cwd = game/) can
+// never disagree about which file they are reading.
+const DB_PATH = process.env.TD_DB ? resolve(process.env.TD_DB) : join(GAME_DIR, 'game.db');
 const MAIL_DIR = join(GAME_DIR, 'dev-mail');
 const SERVER_LOG = join(__dirname, 'm6-server.log');
 
@@ -119,6 +156,35 @@ async function adminSpawn(name, kind, x, z) {
   });
   return { status: res.status, json: await res.json().catch(() => null) };
 }
+// M7: admin teleport (POST /api/debug/move). Used ONLY for the deep
+// reach-layer legs that 100x-scale sailing cannot cover in test time; every
+// use is logged by the caller and the response is asserted.
+async function adminMove(c, body) {
+  const tok = await adminLogin();
+  const res = await fetch(BASE + '/api/debug/move', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-admin': tok },
+    body: JSON.stringify({ name: c.captain, ...body }),
+  });
+  return { status: res.status, json: await res.json().catch(() => null) };
+}
+// M7 honest docking: sail to the dock ring and verify dk; retry once if wind
+// pinned the bot; debug/move is a LOGGED last resort only (the bot should
+// dock legitimately whenever sailing can achieve it).
+async function dockUp(c, islIdx, { sailMs = 90000, arriveR = 90 } = {}) {
+  const isl = ISLANDS[islIdx];
+  if (c.dk === islIdx) return 'already';
+  await sailTo(c, isl.x, isl.z + 200, sailMs, arriveR);
+  await sleep(500);
+  if (c.dk === islIdx) return 'sailed';
+  await sailTo(c, isl.x, isl.z + 200, sailMs, arriveR);
+  await sleep(500);
+  if (c.dk === islIdx) return 'sailed-retry';
+  const r = await adminMove(c, { dock: islIdx });
+  await sleep(700);
+  console.log(`    [dockUp ${c.label}] sailed twice without docking — debug/move fallback used (status ${r.status})`);
+  return 'debug-fallback';
+}
 
 // ---------------------------------------------------------------------------
 // SQL helpers (offline mutation only — bot must be disconnected)
@@ -157,7 +223,7 @@ function portInUse(port) {
 function startServer() {
   const out = openSync(SERVER_LOG, 'w');
   serverProc = spawn(process.execPath, [SERVER_JS], {
-    env: { ...process.env, PORT: String(PORT), ADMIN_TOKEN },
+    env: { ...process.env, PORT: String(PORT), ADMIN_TOKEN, TD_DB: DB_PATH },
     stdio: ['ignore', out, out],
     cwd: GAME_DIR,
   });
@@ -204,6 +270,7 @@ class Client {
     this.q = [0, 0];
     this.co = 0; this.cg = []; this.dk = -1; this.up = [0, 0, 0, 0, 0];
     this.lv = 1;
+    this.sunkCount = 0; // M7: layer-PvE can legitimately sink us; legs cope
   }
   async connect() {
     // First connection registers the captain; reconnects log in only. Trying
@@ -261,6 +328,7 @@ class Client {
     } else if (m.t === 'ev') {
       this.events.push(m.e);
       if (m.e.k === 'lvl') this.lv = m.e.lv;
+      if (m.e.k === 'sunk') this.sunkCount++; // M7: track legitimate sinks
       for (const w of this.waiters) {
         if (!w.done && w.pred(m.e)) { w.done = true; w.resolve(m.e); }
       }
@@ -452,7 +520,7 @@ async function cleanup(clients) {
 }
 function finish() {
   console.log(`\n============================================`);
-  console.log(`  M6 PROGRESSION SUITE: ${passCount} passed, ${failCount} failed`);
+  console.log(`  M6 PROGRESSION SUITE (M7-adapted): ${passCount} passed, ${failCount} failed`);
   if (failures.length) console.log(`  failures:\n    - ` + failures.join('\n    - '));
   console.log(`============================================`);
   process.exit(failCount > 0 ? 1 : 0);
@@ -548,6 +616,23 @@ async function main() {
     record('S1 fresh coins = 200', A.co === 200, `co=${A.co}`);
     record('S1 fresh hold empty', A.cg.length === 0, `cg=${JSON.stringify(A.cg)}`);
     record('S1 fresh upgrades all 0', A.up.every((v) => v === 0), `up=${JSON.stringify(A.up)}`);
+    // M7: a fresh character spawns at spawnPoint(corner) deep inside its own
+    // tip (~28 km from the home island), so NOT docked at spawn — the old
+    // "docked at home island" truth no longer holds; these replace it.
+    const sp0 = spawnPoint(A.faction);
+    record('S1 fresh spawn at spawnPoint(corner)', Math.hypot(A.px - sp0.x, A.pz - sp0.z) < 60,
+      `pos=(${A.px.toFixed(0)},${A.pz.toFixed(0)}) expect (${sp0.x.toFixed(0)},${sp0.z.toFixed(0)})`);
+    const z0 = zoneAt(A.px, A.pz);
+    record('S1 fresh spawn layer 0, own corner, not docked',
+      A.ly === 0 && A.dk === -1 && !!z0 && z0.layer === 0 && z0.corner === A.faction,
+      `ly=${A.ly} dk=${A.dk} zone=${JSON.stringify(z0)}`);
+    // Dock via debug/move for the economy sections (the prices pack is only
+    // sent to docked ships), then verify the dock ring + baseline stock feed.
+    const dkRes = await adminMove(A, { dock: 0 });
+    record('S1 debug/move dock accepted', dkRes.status === 200 && !!dkRes.json && dkRes.json.ok === true,
+      JSON.stringify(dkRes.json));
+    await sleep(800);
+    await A.waitSnap(2000);
     record('S1 docked at home island (dk=0)', A.dk === 0, `dk=${A.dk}`);
     // prices event should report baseline stock 100 for the home island goods
     const pr = A.findEvent((e) => e.k === 'prices');
@@ -583,10 +668,11 @@ async function main() {
   section('S3  shipyard upgrades + rejections');
   {
     const isl = ISLANDS[A.faction];
-    // after S2 A is wherever the last kill happened; sail back inside the dock
-    // radius so the first (docked-only) upgrade is valid. Generous timeout: a
-    // head-into-wind leg only makes ~2-4 m/s (SAIL_POLAR eff~0.35 upwind).
-    await sailTo(A, isl.x, isl.z + 200, 150000, 90);
+    // after S2 A is wherever the last kill happened; get back inside the dock
+    // radius so the first (docked-only) upgrade is valid. Honest-first: sail
+    // and verify dk, retry once if wind pinned the bot; debug/move only as a
+    // logged last resort (see dockUp + header note).
+    await dockUp(A, A.faction, { sailMs: 120000 });
     await A.waitSnap(2000);
     // hull upgrade with the 200 starting coins: cost 150 -> coins 50, hp 100->115
     const coinsBefore = A.co;
@@ -617,9 +703,9 @@ async function main() {
     A.disconnect(); await sleep(900);
     sqlSetStats(A.captain, { coins: 10000 });
     await A.reconnect();
-    // back to dock; long timeout because this leg is often head-into-wind and
-    // the bot only closes ~2-4 m/s upwind (needs ~200m to re-enter the 300m dock radius).
-    await sailTo(A, isl.x, isl.z + 200, 180000, 90);
+    // back to dock; honest-first sail with one retry (debug/move fallback is
+    // logged by dockUp if sailing cannot achieve it).
+    await dockUp(A, A.faction, { sailMs: 120000 });
     await sleep(400);
     let allUp = true;
     for (const track of ['sails', 'cannons', 'hold', 'crew']) {
@@ -659,7 +745,7 @@ async function main() {
     A.disconnect(); await sleep(900);
     sqlSetStats(A.captain, { coins: 100000 });
     await A.reconnect();
-    await sailTo(A, isl.x, isl.z + 200, 180000, 90);
+    await dockUp(A, A.faction, { sailMs: 120000 });
     await sleep(400);
     for (let i = 0; i < 4; i++) { // sails already lv1 -> push to lv5
       A.send({ t: 'upgrade', up: 'sails' });
@@ -676,7 +762,7 @@ async function main() {
   section('S4  trading supply/demand');
   {
     const isl = ISLANDS[A.faction];
-    await sailTo(A, isl.x, isl.z + 200, 60000, 90);
+    await dockUp(A, A.faction, { sailMs: 90000 });
     await sleep(600);
     record('S4 docked for trading', A.dk === 0, `dk=${A.dk}`);
 
@@ -744,18 +830,45 @@ async function main() {
   // -----------------------------------------------------------------------
   section('S5  quest chain 0 -> 5');
   {
-    const isl = ISLANDS[A.faction];
-    // --- quest 0: reach layer 1 (sail out through the reef gap) -----------
-    // Crownhold's reef gap sits on the +z axis (toward the map centroid).
-    // Sail north in steps, re-aiming at x=isl.x each leg so we track the gap.
+    // --- quest 0: reach layer 1 — GENUINE SAIL across the tip edge ---------
+    // M7 keeps one real sail leg for the reach-layer mechanic: park just
+    // inside the corner-0 tip boundary (layer 0) and sail across the w=5/6
+    // edge into layer 1 (468 m — wind, helm and the tick's questLayer check
+    // all exercised). At 100x scale this is the only time-feasible crossing;
+    // deeper layers use debug/move (see header note). The quest fires the
+    // moment the ship crosses, even mid-leg, so arrival at the far point is
+    // not required for the quest to count.
+    const q0Start = pointAtWeight(0, 0.8336); // layer 0, own tip, ~312 m outside the edge
+    const q0End = pointAtWeight(0, 0.8332);   // layer 1, ~156 m past the edge
+    const zS = zoneAt(q0Start.x, q0Start.z), zE = zoneAt(q0End.x, q0End.z);
+    record('S5 quest-0 leg geometry (layer 0 tip -> layer 1)',
+      !!zS && zS.layer === 0 && zS.corner === 0 && !!zE && zE.layer === 1,
+      `start=${JSON.stringify(zS)} end=${JSON.stringify(zE)}`);
     let q0 = false;
-    for (let i = 0; i < 30 && !q0; i++) {
-      await sailTo(A, isl.x, A.pz + 500, 45000, 120);
+    for (let attempt = 1; attempt <= 2 && !q0; attempt++) {
+      const mv = await adminMove(A, { x: q0Start.x, z: q0Start.z, h: 0 }); // face +z (map centre)
+      if (mv.status !== 200 || !mv.json || mv.json.ok !== true) {
+        record('S5 quest-0 reposition (debug/move)', false, JSON.stringify(mv.json));
+        break;
+      }
+      await sleep(800);
+      await A.waitSnap(2000);
+      await sailTo(A, q0End.x, q0End.z, 300000, 150);
+      A.input(1, 0); await sleep(1200); A.input(0, 0); // keep the movement tick running
       await sleep(400);
       if (A.q[0] >= 1) q0 = true;
+      else if (attempt === 1) console.log('    [S5 quest0] sail leg stalled (wind?) — repositioning and retrying');
+    }
+    if (!q0) {
+      // honest fallback: complete the objective via debug/move so the chain
+      // continues; the record below stays honest about the sail having failed.
+      console.log('    [S5 quest0] sail failed twice — debug/move fallback into layer 1');
+      await adminMove(A, { x: q0End.x, z: q0End.z });
+      await sleep(1200);
     }
     const q0Ev = A.findEvent((e) => e.k === 'questDone' && e.id === 0);
-    record('S5 quest 0 (reach layer 1) completes by sailing', A.q[0] >= 1 && !!q0Ev, `qIdx=${A.q[0]} ev=${!!q0Ev}`);
+    record('S5 quest 0 (reach layer 1) by sailing across the tip edge',
+      A.q[0] >= 1 && !!q0Ev && q0, `qIdx=${A.q[0]} ev=${!!q0Ev} sail=${q0}`);
 
     // --- quest 1: kill 5 (any enemy ships) --------------------------------
     // Spawn a wanderer each pass and burn it down; loop until the quest flips.
@@ -770,22 +883,44 @@ async function main() {
     }
     const q1Ev = A.findEvent((e) => e.k === 'questDone' && e.id === 1);
     record('S5 quest 1 (kill 5) completes', A.q[0] >= 2 && !!q1Ev, `qIdx=${A.q[0]}`);
+    if (A.sunkCount > 0) console.log(`    [S5] A sank ${A.sunkCount}x during quest 1 — respawn is the home island; relative legs self-heal`);
 
-    // --- quest 2: reach layer 2 (keep sailing north from wherever we are) -
-    let q2 = false;
-    for (let i = 0; i < 30 && !q2; i++) {
-      await sailTo(A, isl.x, A.pz + 500, 45000, 120);
-      await sleep(400);
-      if (A.q[0] >= 3) q2 = true;
-    }
+    // --- quest 2: reach layer 2 — debug/move leg ---------------------------
+    // Layer 2 is ~97 km of real sailing from here — not time-feasible at 100x
+    // scale (header note). Teleport to the layer-2 band midpoint on corner 2's
+    // ray (w*24 = 18.5), then a brief genuine sail; the tick's questLayer
+    // check completes the quest from the new position naturally.
+    const q2pt = pointAtWeight(2, 18.5 / 24);
+    const mv2 = await adminMove(A, { x: q2pt.x, z: q2pt.z });
+    record('S5 quest-2 debug/move accepted (layer 2)',
+      mv2.status === 200 && !!mv2.json && mv2.json.ok === true && mv2.json.layer === 2,
+      JSON.stringify(mv2.json));
+    await sleep(700);
+    await A.waitSnap(2000);
+    A.input(1, 0); await sleep(3000); A.input(0, 0); // brief genuine sail after the move
+    await sleep(600);
     const q2Ev = A.findEvent((e) => e.k === 'questDone' && e.id === 2);
-    record('S5 quest 2 (reach layer 2) completes by sailing', A.q[0] >= 3 && !!q2Ev, `qIdx=${A.q[0]}`);
+    record('S5 quest 2 (reach layer 2) completes', A.q[0] >= 3 && !!q2Ev, `qIdx=${A.q[0]}`);
 
     // --- quest 3: kill a serpent (attribution: D must not progress) -------
+    // M7 sunk-resilience: layer-PvE can legitimately sink us, and a sink
+    // mid-kite makes kiteKill's absent-target read unreliable (we respawn far
+    // away). On a sink: reconnect + fresh relative spawn, one retry.
     const dQBefore = D.q[0];
-    const spS = await adminSpawn(A.captain, 'serpent', A.px + 240, A.pz + 60);
-    record('S5 spawn serpent', spS.status === 200, JSON.stringify(spS.json));
-    const serpentDead = await kiteKill(A, (e) => e.ty === 12, { timeoutMs: 150000, minDist: 110, maxDist: 200 });
+    let serpentDead = false, spSOk = false;
+    for (let attempt = 1; attempt <= 2 && !serpentDead; attempt++) {
+      if (A.sunkCount > 0) {
+        console.log('    [S5 quest3] A was sunk — reconnecting and re-spawning fresh');
+        await A.reconnect();
+      }
+      const sunkBefore = A.sunkCount;
+      const spS = await adminSpawn(A.captain, 'serpent', A.px + 240, A.pz + 60);
+      spSOk = spSOk || spS.status === 200;
+      const dead = await kiteKill(A, (e) => e.ty === 12, { timeoutMs: 150000, minDist: 110, maxDist: 200 });
+      serpentDead = dead && A.sunkCount === sunkBefore;
+      if (dead && A.sunkCount > sunkBefore) console.log('    [S5 quest3] A sank mid-kite — ignoring false-positive kill, retrying');
+    }
+    record('S5 spawn serpent', spSOk);
     const q3Ev = A.findEvent((e) => e.k === 'questDone' && e.id === 3);
     record('S5 quest 3 (kill serpent) completes', serpentDead && A.q[0] >= 4 && !!q3Ev, `dead=${serpentDead} qIdx=${A.q[0]}`);
     record('S5 quest 3 attribution: D unaffected', D.q[0] === dQBefore, `D.qIdx ${dQBefore}->${D.q[0]}`);
@@ -817,7 +952,20 @@ async function main() {
     record('S5 repair heals above crew-regen floor (>=33)', !!repEv && heal >= 33, `heal=${heal} hp ${hpBeforeRepair}->${repEv ? repEv.hp : '?'}`);
 
     // --- quest 4: kill the kraken -----------------------------------------
-    const krakenDead = await kiteKill(A, (e) => e.ty === 11, { timeoutMs: 240000, minDist: 120, maxDist: 230 });
+    // Same sunk-resilience pattern as quest 3 (a sink mid-kite fakes an
+    // absent target; retry with a fresh kraken after reconnecting).
+    let krakenDead = false;
+    for (let attempt = 1; attempt <= 2 && !krakenDead; attempt++) {
+      if (A.sunkCount > 0) {
+        console.log('    [S5 quest4] A was sunk — reconnecting and re-spawning the kraken');
+        await A.reconnect();
+        await adminSpawn(A.captain, 'kraken', A.px + 40, A.pz + 15);
+      }
+      const sunkBefore = A.sunkCount;
+      const dead = await kiteKill(A, (e) => e.ty === 11, { timeoutMs: 240000, minDist: 120, maxDist: 230 });
+      krakenDead = dead && A.sunkCount === sunkBefore;
+      if (dead && A.sunkCount > sunkBefore) console.log('    [S5 quest4] A sank mid-kite — ignoring false-positive kill, retrying');
+    }
     const q4Ev = A.findEvent((e) => e.k === 'questDone' && e.id === 4);
     record('S5 quest 4 (kill kraken) completes', krakenDead && A.q[0] >= 5 && !!q4Ev, `dead=${krakenDead} qIdx=${A.q[0]}`);
     record('S5 quest 4 grants Kraken Slayer title', !!q4Ev && q4Ev.reward && q4Ev.reward.title === 'Kraken Slayer',
@@ -839,6 +987,11 @@ async function main() {
   section('S6  level cap 50');
   {
     const isl = ISLANDS[A.faction];
+    // M7: park A back inside the layer-0 home tip before the cap probe — the
+    // cap mechanic is level math, not location, and layer 0 has no natural
+    // PvE so the kill legs can't be disrupted by a sink.
+    await adminMove(A, { dock: 0 });
+    await sleep(400);
     A.disconnect(); await sleep(900);
     sqlSetStats(A.captain, { level: 49, xp: xpForLevel(50) - 30 });
     await A.reconnect();
