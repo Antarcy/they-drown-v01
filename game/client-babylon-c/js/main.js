@@ -832,7 +832,7 @@ function onMsg(m) {
     // first authoritative fix: place the hull at its spawn directly. Lerping from the
     // origin would drag a fog-of-war corridor across the whole chart and glide the camera.
     // (snapPx/snapPz carry the ?far debug offset — 0 in normal play.)
-    if (myShip && !spawned) { myShip.position.x = snapPx; myShip.position.z = snapPz; spawned = true; }
+    if (myShip && !spawned && performance.now() >= sunkHideUntil) { myShip.position.x = snapPx; myShip.position.z = snapPz; spawned = true; } // held until the death-fade is opaque (sunkHideUntil=0 → first spawn unaffected)
     // reconcile own heading + speed with the authority (wrapped delta, Deep QC)
     if (myShip && typeof m.h === 'number') {
       let dh = m.h - myShip.rotation.y;
@@ -951,6 +951,40 @@ function updateDeepTentacles(now) {
   }
 }
 
+// Death transition (owner report 2026-12-25: "the camera snaps back in place after
+// ~1 min without touching it"). The camera was never resetting — an idle ship in
+// hostile waters gets sunk and the SERVER teleports it to the home island
+// (server.js damage(): e.x = isl.x*0.965); the client re-snaps, so a 100+ km jump
+// reads as a camera glitch. Fix: fade to black on sink, hold the re-snap until the
+// screen is opaque, then fade back in on the respawned hull. DOM-only (no index.html
+// change — the ocean workstream owns that file right now).
+let sunkOverlay = null, sunkHideUntil = 0;
+function sunkOverlayShow(msg) {
+  if (!sunkOverlay) {
+    sunkOverlay = document.createElement('div');
+    sunkOverlay.style.cssText = 'position:fixed;inset:0;background:#010509;z-index:9999;display:none;flex-direction:column;align-items:center;justify-content:center;opacity:0;pointer-events:none;text-align:center;padding:0 24px';
+    const big = document.createElement('div');
+    big.style.cssText = 'font:700 44px/1.2 Georgia,serif;color:#cfe3f5;letter-spacing:3px;text-shadow:0 2px 14px #000';
+    big.textContent = '☠ Sunk';
+    const sub = document.createElement('div');
+    sub.style.cssText = 'font:400 16px/1.6 Georgia,serif;color:#8fb0cc;margin-top:12px;max-width:560px';
+    sunkOverlay.appendChild(big); sunkOverlay.appendChild(sub);
+    document.body.appendChild(sunkOverlay);
+    sunkOverlay._sub = sub;
+  }
+  sunkOverlay._sub.textContent = msg || 'Respawning at home…';
+  clearTimeout(sunkOverlay._t1); clearTimeout(sunkOverlay._t2);
+  sunkOverlay.style.display = 'flex';
+  sunkOverlay.style.transition = 'opacity .22s ease-in';
+  requestAnimationFrame(() => { sunkOverlay.style.opacity = 1; });
+  sunkHideUntil = performance.now() + 450; // hold the re-snap until the screen is black
+  sunkOverlay._t1 = setTimeout(() => {
+    sunkOverlay.style.transition = 'opacity .9s ease-out';
+    sunkOverlay.style.opacity = 0;
+  }, 2600);
+  sunkOverlay._t2 = setTimeout(() => { sunkOverlay.style.display = 'none'; }, 3600);
+}
+
 function onEv(e) {
   if (e.k === 'shot' || e.k === 'eshot') {
     shots.fire(e.x, e.z, e.dx, e.dz);
@@ -969,7 +1003,7 @@ function onEv(e) {
   else if (e.k === 'loot') { sound.pickup(); toast('+' + e.g + ' gold'); }
   else if (e.k === 'lvl') { myLv = e.lv; if (typeof e.xp === 'number') myXp = e.xp; toast('⭐ ' + e.m); }
   else if (e.k === 'zone') toast(e.m);
-  else if (e.k === 'sunk') { toast('☠ ' + e.m); spawned = false; } // server relocates us — re-snap on the next snapshot instead of lerping a fog corridor home
+  else if (e.k === 'sunk') { toast('☠ ' + e.m); spawned = false; sunkOverlayShow(e.m); } // server relocates us — fade to black, re-snap hidden, fade back on the respawned hull
   else if (e.k === 'msg') toast(e.m);
   else if (e.k === 'questDone') {
     myQIdx = e.qIdx; myQProg = 0;
@@ -1094,9 +1128,12 @@ function loop() {
     ud.vx *= (1 - 1.6 * dt); ud.vz *= (1 - 1.6 * dt);
     myShip.position.x += (fx * sp + ud.vx) * dt;
     myShip.position.z += (fz * sp + ud.vz) * dt;
-    // soft correct to authoritative
-    myShip.position.x += (snapPx - myShip.position.x) * 0.12;
-    myShip.position.z += (snapPz - myShip.position.z) * 0.12;
+    // soft correct to authoritative (held while the death-fade covers the screen —
+    // otherwise the hull would glide 100+ km toward home through a half-transparent fade)
+    if (performance.now() >= sunkHideUntil) {
+      myShip.position.x += (snapPx - myShip.position.x) * 0.12;
+      myShip.position.z += (snapPz - myShip.position.z) * 0.12;
+    }
   }
   const px = myShip ? myShip.position.x : FAR_OFF.x, pz = myShip ? myShip.position.z : FAR_OFF.z; // ?far debug offset
   // M7B floating render origin: rebase when the ship drifts too far from the origin
