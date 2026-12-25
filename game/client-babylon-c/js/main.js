@@ -44,7 +44,7 @@ const ipc = scene.imageProcessingConfiguration;
 ipc.toneMappingEnabled = true;
 ipc.toneMappingType = BABYLON.ImageProcessingConfiguration.TONEMAPPING_ACES;
 ipc.exposure = 1.12;
-const camera = new BABYLON.FreeCamera('cam', new BABYLON.Vector3(0, 105, -80), scene);
+const camera = new BABYLON.FreeCamera('cam', new BABYLON.Vector3(0, 62, -62), scene); // RTS default (see camOff)
 camera.fov = 55 * Math.PI / 180; // vertical fov, same as the Three camera
 camera.minZ = 1;
 camera.maxZ = 6000;
@@ -314,7 +314,7 @@ addEventListener('pointermove', (e) => {
   orbit.lastX = e.clientX; orbit.lastY = e.clientY;
   if (Math.abs(e.clientX - orbit.startX) + Math.abs(e.clientY - orbit.startY) > 6) orbit.dragged = true;
   orbit.yawT -= dx * 0.005;
-  orbit.pitchT = Math.max(-0.75, Math.min(0.5, orbit.pitchT + dy * 0.004));
+  orbit.pitchT = Math.max(-0.75, Math.min(0.7, orbit.pitchT + dy * 0.004)); // wider pitch: near top-down ↔ low horizon
 });
 addEventListener('pointerup', (e) => {
   if (!orbit.active || e.button !== 2 || e.pointerId !== orbit.pid) return;
@@ -329,6 +329,52 @@ addEventListener('pointercancel', (e) => {
   if (!orbit.active || e.pointerId !== orbit.pid) return;
   orbit.active = false; orbit.pid = -1;
   orbit.yawT = 0; orbit.pitchT = 0;
+});
+
+// ---------- RTS camera: wheel zoom + middle-drag free pan ----------
+// Wheel = zoom (scales the orbit radius). Middle-drag = pan the focus across the sea
+// (grab-the-ground style). Middle-click (no drag) or sailing far from the panned view
+// glides the focus back onto the ship.
+let camZoom = 1;
+const pan = { active: false, pid: -1, startX: 0, startY: 0, lastX: 0, lastY: 0, dragged: false, x: 0, z: 0, home: false };
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  camZoom = Math.max(0.45, Math.min(2.2, camZoom * (e.deltaY > 0 ? 1.1 : 0.9)));
+}, { passive: false });
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.button !== 1) return; // middle button = pan (left = fire, right = orbit)
+  pan.active = true; pan.dragged = false; pan.pid = e.pointerId;
+  pan.startX = pan.lastX = e.clientX;
+  pan.startY = pan.lastY = e.clientY;
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* window listeners below cover the drag */ }
+  e.preventDefault(); // also kills the middle-click autoscroll bubble
+});
+addEventListener('pointermove', (e) => {
+  if (!pan.active || e.pointerId !== pan.pid) return;
+  const dx = e.clientX - pan.lastX, dy = e.clientY - pan.lastY;
+  pan.lastX = e.clientX; pan.lastY = e.clientY;
+  if (Math.abs(e.clientX - pan.startX) + Math.abs(e.clientY - pan.startY) > 6) pan.dragged = true;
+  if (!pan.dragged) return;
+  pan.home = false;
+  // screen delta → world delta on the camera's ground basis, scaled so the pan
+  // tracks the cursor 1:1 with the ground at the current zoom
+  const fwd = camera.getDirection(BABYLON.Axis.Z); fwd.y = 0;
+  if (fwd.lengthSquared() > 1e-6) fwd.normalize();
+  const right = camera.getDirection(BABYLON.Axis.X); right.y = 0;
+  if (right.lengthSquared() > 1e-6) right.normalize();
+  const k = 2 * ORBIT_R0 * camZoom * Math.tan(camera.fov / 2) / Math.max(1, engine.getRenderHeight());
+  pan.x += (-right.x * dx + fwd.x * dy) * k;
+  pan.z += (-right.z * dx + fwd.z * dy) * k;
+});
+addEventListener('pointerup', (e) => {
+  if (!pan.active || e.button !== 1 || e.pointerId !== pan.pid) return;
+  pan.active = false; pan.pid = -1;
+  try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+  if (!pan.dragged) pan.home = true; // middle-click (no drag) = re-centre on the ship
+});
+addEventListener('pointercancel', (e) => {
+  if (!pan.active || e.pointerId !== pan.pid) return;
+  pan.active = false; pan.pid = -1;
 });
 
 // ---------- chart map (M) ----------
@@ -695,13 +741,13 @@ function toast(msg, ms) {
 
 // ---------- main loop ----------
 let lastT = performance.now(), rockT = 0;
-// M1 visual pass: lower, closer follow cam so horizon/sky/islands frame the ship
-// (was 0,105,-80 ≈ 53° down — sky and horizon never entered frame).
-const camOff = new BABYLON.Vector3(0, 30, -80);
+// RTS camera pass: higher, steeper follow cam (~45° down) so the sea reads like a
+// strategy view. Wheel zoom + middle-drag pan sit on top of this basis (handlers below).
+const camOff = new BABYLON.Vector3(0, 62, -62);
 // Orbit camera basis derived from the default follow offset (spherical around the ship):
 // R = distance, E0 = elevation, A0 = azimuth. yaw/pitch offsets rotate this basis.
-const ORBIT_R = camOff.length();
-const ORBIT_E0 = Math.asin(camOff.y / ORBIT_R);
+const ORBIT_R0 = camOff.length();
+const ORBIT_E0 = Math.asin(camOff.y / ORBIT_R0);
 const ORBIT_A0 = Math.atan2(camOff.x, camOff.z);
 const windVec = (wd) => ({ x: Math.sin(wd), z: Math.cos(wd) });
 function loop() {
@@ -820,15 +866,23 @@ function loop() {
   orbit.pitch += (orbit.pitchT - orbit.pitch) * oK;
   const oE = Math.max(0.12, Math.min(1.45, ORBIT_E0 + orbit.pitch));
   const oA = ORBIT_A0 + orbit.yaw;
-  const oX = ORBIT_R * Math.cos(oE) * Math.sin(oA);
-  const oZ = ORBIT_R * Math.cos(oE) * Math.cos(oA);
-  const oY = ORBIT_R * Math.sin(oE);
+  const R = ORBIT_R0 * camZoom; // wheel zoom scales the orbit radius
+  const oX = R * Math.cos(oE) * Math.sin(oA);
+  const oZ = R * Math.cos(oE) * Math.cos(oA);
+  const oY = R * Math.sin(oE);
+  // RTS free pan: glide the focus home on middle-click, or when the ship sails away
+  // from the panned view (>140 m) so the camera never strands the player.
+  if (pan.home || Math.hypot(pan.x, pan.z) > 140) {
+    const hk = Math.min(1, dt * 3);
+    pan.x -= pan.x * hk; pan.z -= pan.z * hk;
+    if (Math.abs(pan.x) < 0.05 && Math.abs(pan.z) < 0.05) { pan.x = 0; pan.z = 0; pan.home = false; }
+  }
   camera.position.set(
-    px + oX + loop.lead.x + (Math.random() - 0.5) * sh,
+    px + pan.x + oX + loop.lead.x + (Math.random() - 0.5) * sh,
     oY,
-    pz + oZ + loop.lead.z + (Math.random() - 0.5) * sh
+    pz + pan.z + oZ + loop.lead.z + (Math.random() - 0.5) * sh
   );
-  camera.setTarget(new BABYLON.Vector3(px + loop.lead.x * 0.5, 0, pz + loop.lead.z * 0.5));
+  camera.setTarget(new BABYLON.Vector3(px + pan.x + loop.lead.x * 0.5, 0, pz + pan.z + loop.lead.z * 0.5));
 
   // HUD — depth-layer badge + zone line (triangular bands, same layer each side)
   if (myShip) {
