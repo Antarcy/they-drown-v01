@@ -155,17 +155,38 @@ can run.
    compensated against the render origin, the wave pattern slides with the camera. Needs
    runtime confirmation (post-gate): park the camera, watch a fixed world point's wave phase.
    Owner: WS-M7B (render-origin/floating-origin work).
+   - **15:30 STATUS: addressed by M7B 692b2f1** (floating render origin; sea+weather stay
+     world-anchored, absolute coords — commit message says it fixes water swimming with the
+     camera on the Gerstner path). FFT-path tile phase after rebase still worth a runtime
+     check post-gate.
 2. **Right-click free view resets to the start instead of staying put.** Exact location:
    `js/main.js:550` — on pointerup: `orbit.yawT = 0; orbit.pitchT = 0; // glide back to the
    follow cam` (also `main.js:557` on pointercancel). The glide-back is deliberate in code
    but contradicts the owner's expectation ("like any game that has this"). Fix = keep the
    orbit offset after release (optionally decay only while the ship turns). Owner: WS-M7B/C
    (client camera).
+   - **15:30 STATUS: FIXED by M7B e16a94e** (15:25) — free view now PERSISTS after release,
+     `C` key recenters explicitly, hint text updated. Verified in current main.js:511/551/559.
 3. **Water texture: "the one from GitHub, the first one, is the good one."** AMBIGUOUS —
    asked the owner to clarify which asset. Current state: `sea.js` water is a procedural
    shader (no texture); `ocean/ocean-demo.js:1002` references `assets.babylonjs.com` foam
    mask (`FoamErodeMap`/`WhiteWater`); no local water texture file found in
    `game/client-babylon-c/assets`. Awaiting owner answer before this can be actioned.
+   - **15:30 UPDATE — owner clarified + new directive:** owner pointed at the reference
+     copy `C:\Users\louis\Desktop\They Drown - Copie dont touch` (Dec-24 snapshot) and
+     asked to "put this ocean water and physic and camera" in place + fix camera reset.
+     **Verification (hash + diff):** the copy's water/physics code is BYTE-IDENTICAL to
+     the current project — `sea.js`, `ocean/ocean-demo.js`, `weather.js` SAME; FFT wiring
+     logic and 5-sample buoyancy formulas identical; project `fftsea.js` only ADDS the
+     M7B tileSize export. There is nothing to port: the project already contains the
+     copy's ocean + physics. Camera reset: the copy still HAS the glide-back bug
+     (copy main.js:324); the project fixed it in e16a94e (free view persists, `C`
+     recenters). Conclusion: the owner is likely seeing a STALE build (browser cache, or
+     the Dec-24 `TheyDrown.exe` desktop stub). Advised: hard-refresh / restart via the
+     project's start.bat. If water still misbehaves on the latest build, the only delta
+     vs the copy is M7B's floating render origin (692b2f1) — M7B to double-check the FFT
+     path tile phase after rebase (owner-visible symptom would be water sliding with the
+     camera on the FFT ocean).
 
 ### 7b. Misc
 
