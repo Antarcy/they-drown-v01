@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { MAP, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, distToHome, xpForLevel, rocks, CANNONS, effFromCos, LAYERS, layerAt, isSafe, QUESTS, SKILLS, cannonCount, DEFAULT_CANNON, GOODS, CARGO_CAP, buyPrice, sellPrice, inSanctuary, reefBlock } from '../shared/world.js';
+import { MAP, MAP_SCALE, FACTIONS, ISLANDS, VERTS, triDist, inTriangle, xpForLevel, rocks, CANNONS, effFromCos, LAYERS, layerAt, MAX_LEVEL, QUESTS, SKILLS, cannonCount, DEFAULT_CANNON, GOODS, CARGO_CAP, buyPrice, sellPrice, inSanctuary, safeZoneBlock, pointAtWeight } from '../shared/world.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const GAME = path.join(ROOT, '..');
@@ -29,6 +29,8 @@ try {
   db.exec(`CREATE TABLE IF NOT EXISTS quests(name TEXT PRIMARY KEY, qIdx INT, qProg INT);`);
   // audit #1: per-name join secret (account identity). Migration: add column if missing.
   try { db.exec(`ALTER TABLE players ADD COLUMN secret TEXT`); } catch { /* column already present */ }
+  // M7: world scaled ×100. Old rows store pre-scale coords; migrate them once on load.
+  try { db.exec(`ALTER TABLE players ADD COLUMN m7 INT DEFAULT 0`); } catch { /* column already present */ }
   // audit #7 / SPEC §12: append-only admin audit log
   db.exec(`CREATE TABLE IF NOT EXISTS admin_log(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, actor TEXT, action TEXT, detail TEXT);`);
   console.log('[db] sqlite OK');
@@ -63,15 +65,22 @@ const setSecret = (name, secret) => {
 const save = (p) => {
   p.last = Date.now() / 1000;
   if (db) {
-    db.prepare(`INSERT INTO players(name,faction,x,z,level,xp,loot,admin,last) VALUES(?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(name) DO UPDATE SET faction=excluded.faction,x=excluded.x,z=excluded.z,level=excluded.level,xp=excluded.xp,loot=excluded.loot,admin=excluded.admin,last=excluded.last`)
+    db.prepare(`INSERT INTO players(name,faction,x,z,level,xp,loot,admin,last,m7) VALUES(?,?,?,?,?,?,?,?,?,1)
+      ON CONFLICT(name) DO UPDATE SET faction=excluded.faction,x=excluded.x,z=excluded.z,level=excluded.level,xp=excluded.xp,loot=excluded.loot,admin=excluded.admin,last=excluded.last,m7=1`)
       .run(p.name, p.faction, p.x, p.z, p.lv, p.xp, p.loot, p.admin ? 1 : 0, p.last);
   } else memPlayers.set(p.name, { ...p });
 };
 const load = (name) => {
   if (db) {
     const r = db.prepare(`SELECT * FROM players WHERE name=?`).get(name);
-    if (r) return { name: r.name, faction: r.faction, x: r.x, z: r.z, lv: r.level, xp: r.xp, loot: r.loot, admin: !!r.admin, secret: r.secret || null };
+    if (r) {
+      let x = r.x, z = r.z;
+      if (!r.m7) { // pre-M7 save: scale coords ×100 into the new world, then stamp m7
+        x *= MAP_SCALE; z *= MAP_SCALE;
+        db.prepare(`UPDATE players SET x=?,z=?,m7=1 WHERE name=?`).run(x, z, name);
+      }
+      return { name: r.name, faction: r.faction, x, z, lv: r.level, xp: r.xp, loot: r.loot, admin: !!r.admin, secret: r.secret || null };
+    }
   }
   return memPlayers.get(name) || null;
 };
@@ -109,37 +118,48 @@ const KINDS = {
   squid:     { modelTy: 13, hp: 80,  dmg: 10, spd: 0.70, loot: 30,  name: 'Giant Squid', monster: true },
   kraken:    { modelTy: 11, hp: 600, dmg: 20, spd: 0.45, loot: 300, name: 'Kraken',      monster: true, boss: true },
 };
-// which kinds spawn in each depth layer (index = layer id)
+// which kinds spawn in each M7 layer (index = layer id, 0 = safe tip … 14 = the
+// Drowned Eye). Pools widen and toughen with depth; the kraken lairs in the
+// deepest water. Layer 0 is a safe tip — the spawner never runs there.
 const LAYER_KINDS = [
-  ['wanderer', 'corsair'],                                       // 0 Shallows — rookie prey (outside sanctuaries only)
-  ['wanderer', 'corsair', 'smuggler', 'shark', 'shark'],         // 1 Patrols
-  ['corsair', 'privateer', 'serpent', 'squid', 'shark'],         // 2 Deep
-  ['privateer', 'viking', 'kraken', 'dragon'],                   // 3 Abyss (kraken = boss)
+  ['wanderer'],                                       // 0  The Shallows (safe tip — no spawns)
+  ['wanderer', 'corsair'],                             // 1  Patrol Waters
+  ['wanderer', 'corsair', 'smuggler'],                 // 2  Merchant Run
+  ['corsair', 'smuggler', 'shark'],                    // 3  Trade Winds
+  ['corsair', 'smuggler', 'shark', 'privateer'],       // 4  Corsair Reach
+  ['smuggler', 'privateer', 'shark', 'viking'],        // 5  Storm Belt
+  ['privateer', 'viking', 'serpent', 'squid'],         // 6  Broken Reefs
+  ['viking', 'serpent', 'squid', 'dragon'],            // 7  The Frontier
+  ['privateer', 'viking', 'serpent', 'dragon'],        // 8  Last Harbor
+  ['viking', 'serpent', 'squid', 'dragon'],            // 9  Contested Sea
+  ['serpent', 'squid', 'dragon'],                      // 10 Wreck Fields
+  ['viking', 'serpent', 'dragon'],                     // 11 Ghost Waters
+  ['serpent', 'dragon', 'kraken'],                     // 12 The Black Fog
+  ['dragon', 'kraken', 'viking'],                      // 13 The Abyss
+  ['kraken', 'dragon', 'kraken'],                      // 14 The Drowned Eye (kraken's lair)
 ];
 
-// ---------- micro-bosses (elites): one per depth zone, deterministic ----------
-// Spawn at the MIDPOINT of each band (triDist = band middle), on an edge of the
-// similar triangle offset inward by that distance (portAt-style math). Chosen
-// edge/fractions keep them clear of sanctuaries, reef rings and trade ports.
-function bandPoint(d, e, f) {
-  const k = (3900 - d) / 3900;
-  const a = { x: VERTS[e].x * k, z: VERTS[e].z * k };
-  const b = { x: VERTS[(e + 1) % 3].x * k, z: VERTS[(e + 1) % 3].z * k };
-  return { x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f };
-}
+// ---------- micro-bosses (elites): one per major M7 layer, deterministic ----------
+// Each elite sits on a corner→center line at a corner weight `w` that lands it in
+// the intended layer (see pointAtWeight / zoneAt). zone + level are derived from
+// the zone math at spawn, never hardcoded. Weights 0.345–0.70 keep them out of the
+// safe tips (layer 0) and clear of the edge trade ports.
 const ELITE_DEFS = [
-  { zone: 0, kind: 'corsair',   name: 'Reef Captain',   d: 487,  e: 0, f: 0.25 }, // Shallows midpoint
-  { zone: 1, kind: 'smuggler',  name: 'Smuggler Baron', d: 1462, e: 0, f: 0.50 }, // Patrols midpoint
-  { zone: 2, kind: 'serpent',   name: 'Serpent Caller', d: 2437, e: 0, f: 0.50 }, // Deep midpoint
-  { zone: 3, kind: 'privateer', name: 'Kraken Priest',  d: 3412, e: 0, f: 0.50 }, // Abyss (2925 + band width)
+  { kind: 'corsair',   name: 'Reef Captain',   corner: 0, w: 0.70 },  // layer 4  Corsair Reach
+  { kind: 'smuggler',  name: 'Smuggler Baron', corner: 1, w: 0.60 },  // layer 6  Broken Reefs
+  { kind: 'serpent',   name: 'Serpent Caller', corner: 2, w: 0.52 },  // layer 8  Last Harbor
+  { kind: 'viking',    name: 'Storm Reaver',   corner: 0, w: 0.44 },  // layer 11 Ghost Waters
+  { kind: 'privateer', name: 'Kraken Priest',  corner: 1, w: 0.38 },  // layer 13 The Abyss
+  { kind: 'dragon',    name: 'Drowned Drake',  corner: 2, w: 0.345 }, // layer 14 The Drowned Eye
 ];
 function makeElite(def) {
   const K = KINDS[def.kind];
-  const pos = bandPoint(def.d, def.e, def.f);
+  const pos = pointAtWeight(def.corner, def.w);
+  const zone = layerAt(pos.x, pos.z);
   return {
     pve: true, ty: 'e', kind: def.kind, modelTy: K.modelTy, monster: !!K.monster, boss: false, elite: true,
     id: 'x' + nextId++, x: pos.x, z: pos.z, h: 0, sp: 0,
-    hp: K.hp * 5, hpMax: K.hp * 5, lv: LAYERS[def.zone].pveLv[1], layer: def.zone,
+    hp: K.hp * 5, hpMax: K.hp * 5, lv: LAYERS[zone].pveLv[1], layer: zone,
     faction: 3, // never matches a player faction (0-2) → hostile to everyone
     loot: K.loot * 4, dmg: Math.round(K.dmg * 1.5), spd: K.spd, n: def.name,
     wob: 0, lastFire: 0, aggro: false, wpt: null, wptT: 0, contactAt: 0, respawnAt: 0, dead: false,
@@ -147,13 +167,14 @@ function makeElite(def) {
 }
 const elites = []; // instantiated after nextId exists (see below)
 const ELITE_RESPAWN_MS = 180000;
-// Movement guard: entities (monsters/elites) never enter a reef band or a sanctuary
+// Movement guard: entities (monsters/elites) never enter a safe tip — layer-0
+// water is safe for players, so nothing that hunts may cross into it.
 function tryMoveEnt(e, nx, nz) {
-  if (reefBlock(nx, nz) || inSanctuary(nx, nz)) return false;
+  if (inSanctuary(nx, nz)) return false;
   e.x = nx; e.z = nz; return true;
 }
-// Spawns must sit outside EVERY faction sanctuary (with margin) — used for PvE spawns
-const clearOfSanctuaries = (x, z) => { for (let f = 0; f < 3; f++) if (distToHome(f, x, z) < MAP.SAFE_R + 120) return false; return true; };
+// Spawns must sit outside EVERY safe tip (layer 0) — used for PvE spawns
+const clearOfSanctuaries = (x, z) => !inSanctuary(x, z);
 
 // ---------- weather (Markov chain per Deep) ----------
 const WSTATE = ['CALM', 'BREEZE', 'GALE', 'TEMPEST'];
@@ -326,7 +347,7 @@ wss.on('connection', (ws, req) => {
     // depth layers + main quest + skills
     qIdx: 0, qProg: 0, auto: true, skillCd: {}, boostUntil: 0,
     // economy: coins + cargo hold + docked-island index (-1 = not docked)
-    coins: 200, cargo: {}, dk: -1, reefMsgAt: 0,
+    coins: 200, cargo: {}, dk: -1,
     registered: false, rlTokens: RL_BURST, rlLast: Date.now(), rlWarned: false, minted: null,
   };
   // token bucket: refill continuously, take 1 per message
@@ -386,7 +407,10 @@ wss.on('connection', (ws, req) => {
         // brand-new name: mint a secret, persist it immediately (save writes the row)
         p.minted = crypto.randomBytes(32).toString('hex');
         const isl = ISLANDS[p.faction];
-        p.x = isl.x * 0.965; p.z = isl.z * 0.965; p.h = Math.atan2(-p.x, -p.z);
+        // Spawn in open water just off the home island's shore — inside the
+        // faction's safe tip. (The old ×0.965 would be ~26 km offshore at M7 scale.)
+        const off = (isl.r + 100) / Math.hypot(isl.x, isl.z);
+        p.x = isl.x * (1 - off); p.z = isl.z * (1 - off); p.h = Math.atan2(-p.x, -p.z);
       }
       const q = loadQuest(p.name);
       if (q) { p.qIdx = q.qIdx; p.qProg = q.qProg; }
@@ -508,7 +532,8 @@ function damage(e, dmg, from) {
     } else {
       // player sunk: respawn at home, lose 30% loot
       const isl = ISLANDS[e.faction];
-      e.x = isl.x * 0.965; e.z = isl.z * 0.965; e.hp = 100; e.sp = 0;
+      const off = (isl.r + 100) / Math.hypot(isl.x, isl.z); // just off the shore, in the safe tip
+      e.x = isl.x * (1 - off); e.z = isl.z * (1 - off); e.hp = 100; e.sp = 0;
       e.vx = 0; e.vz = 0; // S5: clear leeway velocity on respawn
       e.loot = Math.round(e.loot * 0.7);
       broadcastEv({ k: 'sink', x: e.x, z: e.z });
@@ -518,9 +543,9 @@ function damage(e, dmg, from) {
 }
 function gainXp(p, n) {
   p.xp += n;
-  while (p.xp >= xpForLevel(p.lv + 1) && p.lv < 30) {
+  while (p.xp >= xpForLevel(p.lv + 1) && p.lv < MAX_LEVEL) {
     p.lv++;
-    send(p, { t: 'ev', e: { k: 'lvl', lv: p.lv, xp: p.xp, m: p.lv === MAP.BEGINNER_LV ? 'Level 10 — a seasoned sailor! The reef openings lead to deeper waters.' : 'Level up! Now ' + p.lv } });
+    send(p, { t: 'ev', e: { k: 'lvl', lv: p.lv, xp: p.xp, m: p.lv === MAP.BEGINNER_LV ? 'Level 10 — a seasoned sailor! The deep layers are calling.' : 'Level up! Now ' + p.lv } });
   }
 }
 
@@ -617,7 +642,7 @@ function spawnEnemy(p, kindKey, x, z) {
   const K = KINDS[kindKey];
   const layer = layerAt(x, z);
   const [lo, hi] = LAYERS[layer].pveLv;
-  const lv = Math.max(1, Math.min(30, lo + Math.floor(Math.random() * (hi - lo + 1))));
+  const lv = Math.max(1, Math.min(MAX_LEVEL, lo + Math.floor(Math.random() * (hi - lo + 1))));
   const e = {
     pve: true, ty: 'e', kind: kindKey, modelTy: K.modelTy, monster: !!K.monster, boss: !!K.boss,
     id: 'e' + nextId++, x, z, h: Math.random() * 6.28, sp: 0,
@@ -640,8 +665,8 @@ function pveStep(p) {
     const kindKey = pool[Math.floor(Math.random() * pool.length)];
     const a = Math.random() * Math.PI * 2, r = 220 + Math.random() * 320;
     const x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r;
-    // spawns: inside the band, clear of every sanctuary, out of the reef, away from islands
-    if (inTriangle(x, z, 80) && layerAt(x, z) === myLayer && clearOfSanctuaries(x, z) && !reefBlock(x, z) && !ISLANDS.some((i) => Math.hypot(i.x - x, i.z - z) < i.r + 200)) {
+    // spawns: inside the layer, clear of every safe tip, away from islands
+    if (inTriangle(x, z, 80) && layerAt(x, z) === myLayer && clearOfSanctuaries(x, z) && !ISLANDS.some((i) => Math.hypot(i.x - x, i.z - z) < i.r + 200)) {
       spawnEnemy(p, kindKey, x, z);
     }
   }
@@ -678,7 +703,7 @@ function pveStep(p) {
       e.h += Math.max(-0.8 * DT, Math.min(0.8 * DT, angDiff(ta, e.h)));
       e.sp = spd * 0.35;
     }
-    // ships also respect the reef + sanctuaries (slide along, never through)
+    // ships also respect the safe tips (slide along, never through)
     if (!tryMoveEnt(e, e.x + Math.sin(e.h) * e.sp * DT, e.z + Math.cos(e.h) * e.sp * DT)) e.h += 1.4 * DT;
     if (!inTriangle(e.x, e.z, 40)) {
       const tc = Math.atan2(-e.x, -e.z);
@@ -690,7 +715,7 @@ function pveStep(p) {
 function monsterAI(p, e, d, now, playerSafe) {
   const spd = (8 + e.lv * 0.35) * e.spd;
   e.sp = spd;
-  // step along current heading; the reef band and sanctuaries are impassable —
+  // step along current heading; the safe tips are impassable —
   // if blocked, steer away instead of pushing through
   const step = (mult) => {
     if (!tryMoveEnt(e, e.x + Math.sin(e.h) * spd * mult * DT, e.z + Math.cos(e.h) * spd * mult * DT)) e.h += 2.0 * DT;
@@ -811,15 +836,16 @@ setInterval(() => {
     p.vx *= 1 - 1.6 * DT; p.vz *= 1 - 1.6 * DT;
     let nx = p.x + (fx * p.sp + p.vx) * DT, nz = p.z + (fz * p.sp + p.vz) * DT;
     if (!inTriangle(nx, nz, 70)) { nx = p.x; nz = p.z; p.sp *= 0.4; }
-    // REEF BARRIER: the coral ring around each sanctuary is impassable except
-    // at its openings. Try axis-separated moves so ships slide along the reef.
-    if (reefBlock(nx, nz)) {
+    // SAFE-TIP BARRIER: a faction's safe tip is impassable to other factions
+    // (your own tip and open water are free). Axis-separated moves let ships
+    // slide along the tip boundary instead of sticking to it.
+    if (safeZoneBlock(nx, nz, p.faction)) {
       const rx = p.x + (fx * p.sp + p.vx) * DT, rz = p.z + (fz * p.sp + p.vz) * DT;
-      if (!reefBlock(rx, p.z)) { nx = rx; nz = p.z; }
-      else if (!reefBlock(p.x, rz)) { nx = p.x; nz = rz; }
+      if (!safeZoneBlock(rx, p.z, p.faction)) { nx = rx; nz = p.z; }
+      else if (!safeZoneBlock(p.x, rz, p.faction)) { nx = p.x; nz = rz; }
       else {
         nx = p.x; nz = p.z; p.sp *= 0.3;
-        if (Date.now() - p.reefMsgAt > 10000) { p.reefMsgAt = Date.now(); send(p, { t: 'ev', e: { k: 'zone', m: 'The reef blocks the way — sail for an opening.' } }); }
+        if (Date.now() - p.zoneMsgAt > 10000) { p.zoneMsgAt = Date.now(); send(p, { t: 'ev', e: { k: 'zone', m: 'Foreign safe waters — your flag is not welcome here.' } }); }
       }
     }
     p.x = nx; p.z = nz;

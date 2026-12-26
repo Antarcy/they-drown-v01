@@ -901,7 +901,7 @@ function loop() {
       if (!first) { if (layer === 0) sound.zoneSafe(); else sound.zoneHostile(); }
     }
     document.getElementById('zone').innerHTML = layer === 0
-      ? `${L.name} — safe starter waters · the reef gates the deep — sail for an opening`
+      ? `${L.name} — safe waters · no enemies here — sail for the deep`
       : `${L.name} — hostile · PvE lv ${L.pveLv[0]}–${L.pveLv[1]} · loot ×${L.loot}`;
     document.getElementById('hSub').textContent = `${FACTIONS[myFaction].name} · Lv ${myLv} · ${myLoot} gold · ${Math.round(px)},${Math.round(pz)}`;
     const cur = xpForLevel(myLv), next = xpForLevel(myLv + 1);
@@ -943,7 +943,7 @@ if (location.search.includes('devui')) {
   const cg = [[0, 5], [2, 3], [4, 2]];
   setInterval(() => {
     tick++;
-    if (tick % 25 === 0) { ly = (ly + 1) % 4; devNote('zone ly=' + ly); } // zone title card every 5 s
+    if (tick % 25 === 0) { ly = (ly + 1) % 15; devNote('zone ly=' + ly); } // zone title card every 5 s
     if (tick === 75) { dk = -1; devNote('dk=-1 (undock)'); }              // panel closes when undocked
     if (tick === 100) { dk = 0; devNote('dk=0 (dock)'); }                 // panel reopens
     if (tick % 20 === 0) { // coins grow; hold fills to exactly CARGO_CAP → red
@@ -951,10 +951,11 @@ if (location.search.includes('devui')) {
       const used = cg.reduce((a, p) => a + p[1], 0);
       if (used < 20) cg[0][1] = Math.min(20, cg[0][1] + (20 - used));
     }
-    // repeating sanctuary excursion: home island 0 sits at (0,-7380); SAFE_R = 900
+    // repeating sanctuary excursion: home island 0 sits at (0,-738000) at M7 scale;
+    // the safe tip (layer 0) covers the whole corner, so step out to open water (layer 2)
     const t2 = tick % 200;
     const inSanc = t2 >= 5 && t2 < 95; // first window opens ~1 s after load
-    const px = inSanc ? 0 : 300, pz = inSanc ? -7380 : -6200;
+    const px = 0, pz = inSanc ? -738000 : -500000;
     if (inSanc !== prevSanct) { prevSanct = inSanc; devNote(inSanc ? 'SANCTUARY enter' : 'sanctuary exit'); }
     if (zcEl.style.opacity === '1') { // record whichever title card is on screen
       const t = zcEl.querySelector('.t').textContent;

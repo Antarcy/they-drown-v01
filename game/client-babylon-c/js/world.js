@@ -172,7 +172,7 @@ const norm = (a) => { const l = Math.hypot(a.x, a.z) || 1; return { x: a.x / l, 
 // M1 HOME PORT — island 0 "Crownhold" rebuilt as a ring harbor island.
 //
 // The ship spawns/docks at the island CENTER (devui sanctuary excursion parks
-// it at (0,-7380) and the follow cam sits ~80 m behind at y=30), so the island
+// it at (0,-738000) and the follow cam sits ~80 m behind at y=30), so the island
 // is a LAND RING around a central lagoon: the ship sits in open water inside,
 // the camera looks across the lagoon at beach → grassy crest → props, with the
 // far arc of the island framing the shot. Gameplay footprint is unchanged:
