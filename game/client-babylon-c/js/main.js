@@ -12,6 +12,8 @@ import { createWeather } from './weather.js';
 import { sound } from './sound.js';
 import { createMap } from './map.js';
 import { createTradePanel } from './trade.js';
+import { initSky, updateSky } from './sky.js'; // SPEC §17: physically-based sky + 60-min day/night (additive)
+import { initLighting, updateLighting } from './lighting.js'; // SPEC §17 lighting/post: cascaded shadows, light budget, god rays, grade (additive — after sky so sun/light state is consistent)
 
 // ---------- settings (persisted) ----------
 const settings = (() => {
@@ -83,6 +85,8 @@ if (engine.getCaps().supportComputeShaders) {
 }
 const waveY = (x, z, t, wB, amp) => (fftSea ? fftSea.heightAt(x, z) : seaWaveY(x, z, t, wB, amp));
 document.title = 'TD vC · ' + (fftSea ? 'FFT ocean' : 'Gerstner sea');
+initSky(scene); // SPEC §17 sky: after the FFT block so it can adopt the demo SkyBox if present
+const lighting = initLighting(scene, { camera }); // SPEC §17 post/lighting AFTER sky init (reads/overrides scene light state consistently; try/catch inside per subsystem)
 
 // ---------- UI: faction select ----------
 let selFaction = -1;
@@ -840,6 +844,9 @@ function loop() {
   if (fftSea) fftSea.update();
   else sea.update(t, px, pz, camera.position, weatherNow);
   weather.update(t, px, pz);
+  updateSky(Date.now()); // SPEC §17 day/night: after weather.update so the sun/light override lands last
+  try { const sd = globalThis.__tdSky && globalThis.__tdSky.sunDir(); if (sd) lighting.setSunDirection(new BABYLON.Vector3(sd.x, sd.y, sd.z)); } catch (_) {} // SPEC §17: cascade rig reads sky.js's current sun dir (documented hook); sky/weather still own the base lights
+  updateLighting({ nowMs: performance.now(), zone: (myShip && LAYERS[layerAt(px, pz)]) ? layerAt(px, pz) : null, weather: weatherNow }); // SPEC §17 per-frame light budget + zone grade + post mood (ctx.weather matches the shape setWeather publishes: {state, fog, vis, sun, …})
   tGlobal = t;
   ships.update(now, (x, z) => waveY(x, z, t, windVec(weatherNow.wd), weatherNow.amp), camera.position, weatherNow.vis);
   if (eliteTags.size) updateEliteTagPositions(camera.position); // our own elite tags ride the same yaw-billboard

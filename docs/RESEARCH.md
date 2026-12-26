@@ -251,3 +251,113 @@ assets/runtime/coastal_cliff_02/        3x GLB + sidecar + impostor.json
 - Bake remaining source assets once available (same single command each).
 - Quality review of decimated silhouettes (Collapse decimator can thin UV seams on
   extreme ratios; Blender's modifier has no `-slb`-style border locking).
+
+## Research: atmosphere pass (Babylon sky/day-night/post) — 2026-12-25
+
+Research-only pass for SPEC §17. No code touched. Water (js/sea.js, fftsea.js, js/ocean/*) untouched and not required by anything below. All version claims verified live on 2026-12-25/26.
+
+### 0. What the unpinned CDN serves today (version-bump risk answer)
+
+- `https://cdn.babylonjs.com/babylon.js` currently serves **Babylon.js 9.40.0** (verified: `Version="9.40.0"` string inside the served file; npm `babylonjs@latest` = 9.40.0, published 2026-12-14, https://registry.npmjs.org/babylonjs/latest).
+- `babylonjs-loaders`, `babylonjs-materials`, `@babylonjs/addons`, `babylonjs-addons` are all at **9.40.0** (npm registry, same date).
+- **Conclusion: pinning to 9.40.0 is a zero-behavior-change operation.** The game is ALREADY running 9.40.0 today because the CDN is unpinned; pinning just freezes it. The real risk is future silent drift (Babylon ships minor releases frequently — 9.40.0 is a high patch number), which pinning eliminates.
+- Babylon 9 breaking changes (https://doc.babylonjs.com/breaking-changes, fetched 2026-12-26): the listed 9.x break is 9.15.0's move to TC39 Stage 3 decorators — only affects code that applies Babylon decorators (`@serialize`, `@expandToProperty`, …) to its own classes. This game is plain-JS UMD with no decorators, so **no break risk**. No major-version bump is forced by anything in this spec section.
+
+### 1. Physically-based sky: the "Atmosphere addon" is REAL and official
+
+- **Official Babylon.js Atmosphere addon exists** (docs: https://doc.babylonjs.com/addons/atmosphere/, fetched 2026-12-26). It provides physically based sky + aerial perspective rendering (Rayleigh/Mie/ozone scattering, multiple scattering, LUT-accelerated with optional full ray-march quality mode), Earth-like defaults, and orbital globe views.
+- Packages (both 9.40.0, verified on npm registry 2026-12-26):
+  - ES6: `@babylonjs/addons` → `import { Atmosphere } from "@babylonjs/addons/atmosphere"`
+  - UMD: `babylonjs-addons` (this game uses UMD script tags)
+- **Pinned UMD CDN URL (verified HTTP 200, 250 KB, contains `Atmosphere`):**
+  - `https://cdn.babylonjs.com/addons/babylonjs.addons.min.js` (unpinned, official CDN)
+  - `https://cdn.jsdelivr.net/npm/babylonjs-addons@9.40.0/babylonjs.addons.min.js` (PINNED, verified 200)
+- **Requirements:** WebGPU or WebGL2 only. Call `Atmosphere.IsSupported(engine)` before instantiating; fall back if false.
+- Usage pattern (from docs): create a `DirectionalLight` "sun" (intensity ≈ Math.PI for PBR), pass it to `new Atmosphere("atmosphere", scene, [light])`, set `isLinearSpaceComposition = true` / `isLinearSpaceLight = true` when rendering HDR/PBR. Tune `physicalProperties.peakRayleighScattering`, `mieScatteringScale`, `ozoneAbsorptionScale`, `multiScatteringIntensity`, `groundAlbedo`. Night: `minimumMultiScatteringIntensity = 0.1` keeps ambient light when sun is below horizon. Day/night = rotate `light.direction` (docs' "Time of Day" section).
+- **IBL comes for free:** verified in the addon bundle source — the Atmosphere renderer writes `scene.environmentTexture` and `scene.environmentTexture.irradianceTexture` itself (diffuse sky irradiance LUT), so PBR materials get sky-based IBL that follows the sun automatically. This is the key API answer for "update environment/IBL as the sky changes": with the Atmosphere addon you just move the sun light; the addon regenerates the irradiance LUT.
+- **No built-in stars/moon:** the addon bundle contains no `starField`/`moon`/`stars` symbols (verified by string search of the 250 KB bundle, 2026-12-26). Stars must be a separate starfield dome/texture faded in at night; moon likewise (a billboard or emissive sphere driven by the same sun-angle math).
+- **Alternatives checked:**
+  - `SkyMaterial` (materials library, already loaded via `babylonjs.materials.min.js`): analytic Preetham sky ("A Practical Analytic Model for Daylight", docs: https://doc.babylonjs.com/toolsAndResources/assetLibraries/materialsLibrary/skyMat/). NOT full physical scattering, but has `useSunPosition`/`sunPosition` (Vector3), `turbidity`, `luminance`, `rayleigh`, `mieCoefficient`, `mieDirectionalG`. Works on WebGL1/2/WebGPU (no WebGL2 requirement). Good cheap fallback + good for stylized looks.
+  - **PBRSky does not exist in Babylon.js** (verified: no `PBRSky` symbol in the 9.40.0 core bundle). That name belongs to three.js. The spec's "Atmosphere addon" = the official addon above.
+- **Recommendation:** Atmosphere addon (pinned) as primary sky, guarded by `Atmosphere.IsSupported(engine)`, with SkyMaterial skybox as fallback. Add a starfield dome + moon billboard for night.
+
+### 2. Pinned script tags (all verified HTTP 200 on 2026-12-26)
+
+Replace index.html lines 120–122 with (same load order, addons last):
+
+```html
+<script src="https://cdn.jsdelivr.net/npm/babylonjs@9.40.0/babylon.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/babylonjs-loaders@9.40.0/babylonjs.loaders.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/babylonjs-materials@9.40.0/babylonjs.materials.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/babylonjs-addons@9.40.0/babylonjs.addons.min.js"></script>
+```
+
+(Official-CDN equivalent for the addon: `https://cdn.babylonjs.com/addons/babylonjs.addons.min.js` — but that one is unpinned, so jsDelivr is preferred for the pin. Note: `cdn.babylonjs.com` has no versioned paths; it always serves latest, which is exactly why pinning via jsDelivr/npm matters.)
+
+### 3. Day/night cycle: server-authoritative 60-min pattern
+
+- Server owns the clock: broadcast `gameTime` (epoch ms or cycle phase 0..1) in the existing tick/snapshot messages; clients interpolate between snapshots (dead-reckon with the known 60-min period, correct on each snapshot). No client-side authority.
+- Client maps phase → sun direction (elevation/azimuth, e.g. `dir = (cos(el)*cos(az), sin(el), cos(el)*sin(az))`), then:
+  1. `sunLight.direction = dir` (Atmosphere addon reacts automatically, incl. IBL irradiance LUT — see §1).
+  2. Sun/moon light intensity + color ramp (warm at horizon, dim at night).
+  3. Starfield dome opacity = f(sun elevation below horizon).
+  4. Fog color / `scene.clearColor` lerp between day/dusk/night palettes (also feeds the weather system).
+- Babylon APIs for environment/IBL updates: `scene.environmentTexture` (written by the Atmosphere addon), `scene.environmentIntensity`, and for manual control `ReflectionProbe` (core, verified present in 9.40.0 bundle) or swapping a prefiltered `.env` texture. With the Atmosphere addon, no manual IBL work is needed — moving the light is enough.
+- SkyMaterial fallback path: set `skyMaterial.useSunPosition = true; skyMaterial.sunPosition = dir.scale(100)` each frame instead.
+
+### 4. Clouds matching weather
+
+- **No volumetric cloud renderer exists in Babylon core** (verified: no `VolumetricCloud` symbol in 9.40.0 bundle) and npm search for "babylonjs clouds" (registry.npmjs.org/-/v1/search, 2026-12-26) returns no Babylon cloud package — the only volumetric-clouds package is `@takram/three-clouds` (three.js, not applicable).
+- Practical options, cheapest first:
+  1. **Animated 2D cloud dome/skybox**: inverted sphere/dome with a tiling cloud texture (or noise shader), UV-scroll + coverage/opacity uniforms driven by the weather state (clear → few wispy clouds, storm → dense dark layer). Works on WebGL1/2/WebGPU, zero pipeline risk, matches the frozen-water constraint (pure client-side visual).
+  2. Custom ray-marched cloud shell shader (WebGL2/WebGPU only) — nicer but more work/risk; not needed for §17.
+  3. Billboard cloud sprites near horizon for storm fronts.
+- Recommendation: option 1, with cloud color/coverage lerped by the same weather+time-of-day state that drives fog and light color.
+
+### 5. Shadows, clustered lighting, volumetrics, post-processing (all verified present in 9.40.0 core bundle)
+
+- **Cascaded shadow maps: `CascadedShadowGenerator` is in core** (typedoc: https://doc.babylonjs.com/typedoc/classes/_babylonjs_core.CascadedShadowGenerator; also `FrameGraphCascadedShadowGeneratorTask` for the frame-graph renderer). Use for the sun over the ocean/terrain; keep cascade count modest (2–4) for perf.
+- **Clustered lighting: core feature** — `ClusteredLightContainer` + `ClusteredLightingSceneComponent` (docs: https://doc.babylonjs.com/features/featuresDeepDive/lights/clusteredLighting/, fetched 2026-12-26). Forward+ style (2D tiles + depth slices, inspired by the Call of Duty: Infinite Warfare SIGGRAPH talk). Use for many lanterns/deck lights/cannon flashes; add/remove lights dynamically via `addLight`/`removeLight`.
+- **Volumetric light (lighthouse/fog):**
+  - `VolumetricLightScatteringPostProcess` (core; typedoc: https://doc.babylonjs.com/typedoc/classes/_babylonjs_core.VolumetricLightScatteringPostProcess; docs: https://doc.babylonjs.com/features/featuresDeepDive/lights/volumetricLightScattering) — classic god-rays; attach the lighthouse lamp mesh as the scattering mesh for a beam, or the sun for shafts.
+  - `scene.fogMode` (EXP2) for sea fog; frame-graph example `frameGraphExampleVolumetricLighting` exists (sitemap, 2026-12-26).
+- **Post-processing pipeline: `DefaultRenderingPipeline` (hdr: true)** is the right single choice (docs: https://doc.babylonjs.com/features/featuresDeepDive/postProcesses/defaultRenderingPipeline/):
+  - ACES tone mapping: `pipeline.imageProcessing.toneMappingEnabled = true` + `toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES` (constant verified in 9.40.0 bundle). The Atmosphere docs explicitly recommend HDR pipeline + tone mapping + dithering (`ditheringEnabled = true` kills sky banding).
+  - Bloom: `pipeline.bloomEnabled` (+ threshold/weight/scale).
+  - AA: `pipeline.fxaaEnabled = true` (cheap) or `pipeline.samples` (MSAA); `TAARenderingPipeline` also exists in core if TAA is wanted.
+  - Per-zone color grading: `pipeline.imageProcessing` exposes `contrast/exposure/colorCurves/colorFiltering` etc. — lerp these per zone (day/dusk/night, storm, below-decks) on the single pipeline; no second pipeline needed. For a fully custom grade, `PostProcessRenderPipeline` (core) allows custom effect chains.
+  - Also available in core if wanted later: `IblShadowsRenderPipeline` (IBL shadows), `SSAO2RenderingPipeline`, `SSRRenderingPipeline`, `MotionBlurPostProcess`, `GrainPostProcess`, `SharpenPostProcess`, `DepthOfFieldEffect` (all seen in typedoc index, 2026-12-26).
+- **WebGPU vs WebGL2:**
+  - Babylon's WebGPU port is feature-complete except point-size≠1 and WebXR extras (status page: https://doc.babylonjs.com/setup/support/webGPU/webGPUStatus, fetched 2026-12-26). DefaultRenderingPipeline, ShadowGenerator/CascadedShadowGenerator, VolumetricLightScatteringPostProcess all run on both backends.
+  - **Atmosphere addon is the one hard constraint: WebGPU or WebGL2 only** (`Atmosphere.IsSupported(engine)`). WebGL1 clients must fall back to SkyMaterial.
+- **Headless Chromium/Edge gotchas (for automated screenshot/QA runs):**
+  - Software WebGL in current Chrome/Edge needs `--enable-unsafe-swiftshader` (and/or `--use-angle=swiftshader`); without it headless WebGL contexts fail.
+  - WebGPU headless generally needs a real GPU or Dawn/SwiftShader fallback plus flags such as `--enable-unsafe-webgpu`; Babylon's status page notes Chrome caveats (e.g. timestamp queries disabled; `--enable-dawn-features=allow_unsafe_apis`, `--enable-webgpu-developer-features` for inspector timing). I could not fully extract the Chromium flag list from developer.chrome.com/docs/web-platform/webgpu (page fetch truncated to nav) — treat exact flag names as "verify on the target browser build" rather than gospel.
+  - Practical QA advice: run headless QA on the WebGL2 path (SwiftShader) and treat WebGPU as desktop-only; gate Atmosphere behind `IsSupported` so headless runs never hard-fail.
+
+### 6. Recommended stack (summary)
+
+1. Pin all four scripts to 9.40.0 via jsDelivr (§2) — zero behavior change, kills drift risk.
+2. Sky: official Atmosphere addon (`babylonjs-addons@9.40.0`), `IsSupported` guard, SkyMaterial fallback; starfield dome + moon billboard for night (addon has neither).
+3. Day/night: server broadcasts time; client interpolates, rotates one DirectionalLight; addon auto-updates IBL (`scene.environmentTexture`); lerp fog/clearColor/light color; `minimumMultiScatteringIntensity` for night ambient.
+4. Clouds: weather-driven animated cloud dome (no Babylon volumetric-cloud renderer exists; don't wait for one).
+5. Shadows: CascadedShadowGenerator (core). Many dynamic lights: ClusteredLightContainer (core). Lighthouse beam: VolumetricLightScatteringPostProcess.
+6. Post: one DefaultRenderingPipeline(hdr) — ACES tonemap + dithering + bloom + FXAA + per-zone imageProcessing lerps.
+7. Nothing here requires touching frozen water code, and nothing forces a Babylon major bump (CDN already serves 9.40.0; only 9.x break is decorator-related, N/A to this UMD game).
+
+### Source log (all fetched 2026-12-25/26)
+
+- https://cdn.babylonjs.com/babylon.js — Version="9.40.0" (string in served file)
+- https://registry.npmjs.org/babylonjs/latest — 9.40.0, published 2026-12-14
+- https://registry.npmjs.org/@babylonjs/materials/latest — 9.40.0
+- https://registry.npmjs.org/babylonjs-loaders/latest, /babylonjs-materials/latest — 9.40.0
+- https://doc.babylonjs.com/addons/atmosphere/ — Atmosphere addon docs (full text extracted)
+- https://cdn.babylonjs.com/addons/babylonjs.addons.min.js — HTTP 200, 250,107 bytes, contains Atmosphere + environmentTexture writes
+- https://cdn.jsdelivr.net/npm/{babylonjs,babylonjs-loaders,babylonjs-materials,babylonjs-addons}@9.40.0/... — all HTTP 200
+- https://doc.babylonjs.com/toolsAndResources/assetLibraries/materialsLibrary/skyMat/ — SkyMaterial docs
+- https://doc.babylonjs.com/features/featuresDeepDive/lights/clusteredLighting — clustered lighting docs
+- https://doc.babylonjs.com/setup/support/webGPU + /webGPUStatus — WebGPU support/status
+- https://doc.babylonjs.com/breaking-changes — 9.15.0 TC39 decorator change (only listed 9.x break)
+- https://doc.babylonjs.com/sitemap.xml — typedoc URLs for CascadedShadowGenerator, ClusteredLightContainer, VolumetricLightScatteringPostProcess, DefaultRenderingPipeline, IblShadowsRenderPipeline, TAARenderingPipeline, etc.
+- https://registry.npmjs.org/-/v1/search?text=babylonjs%20clouds — no Babylon cloud package (only @takram/three-clouds for three.js)
+- NOT reachable/usable: the session `web_search` tool returned irrelevant results (ancient city of Babylon) for every query — all research above was done via direct HTTP fetches instead. developer.chrome.com WebGPU page fetch truncated to navigation; flag names there unverified.

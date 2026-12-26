@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>They Drown — Lighting Harness (SPEC §17)</title>
+<!-- Same Babylon scripts as index.html (unpinned CDN trio, per repo state) -->
+<script src="https://cdn.babylonjs.com/babylon.js"></script>
+<script src="https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js"></script>
+<script src="https://cdn.babylonjs.com/materialsLibrary/babylonjs.materials.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body { background: #0b111c; color: #e8eef7; overflow: hidden; font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
+  #stage { width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+  #diag {
+    position: absolute; left: 12px; top: 12px; background: #0a1220dd;
+    border: 1px solid #223047; border-radius: 8px; padding: 10px 14px;
+    font: 12px/1.5 Consolas, monospace; color: #9fb3cd; pointer-events: none;
+    white-space: pre;
+  }
+  #diag b { color: #4fc3f7; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="diag">lighting harness…</div>
+
+<script type="module">
+"use strict";
+import { initLighting, updateLighting } from './js/lighting.js';
+
+const canvas = document.getElementById("stage");
+const diagEl = document.getElementById("diag");
+const engine = new BABYLON.Engine(canvas, true, { stencil: true });
+const scene = new BABYLON.Scene(engine);
+scene.clearColor = new BABYLON.Color4(0.05, 0.08, 0.13, 1);
+// atmospheric fog so the grade + vignette read clearly
+scene.fogMode = BABYLON.Scene.FOGMODE_EXP2;
+scene.fogDensity = 0.006;
+scene.fogColor = new BABYLON.Color3(0.10, 0.13, 0.19);
+
+const cam = new BABYLON.ArcRotateCamera("cam", -Math.PI / 2.6, Math.PI / 2.6, 34, new BABYLON.Vector3(0, 3, 0), scene);
+cam.attachControl(canvas, true);
+cam.lowerRadiusLimit = 5; cam.upperRadiusLimit = 200;
+scene.activeCamera = cam;
+
+// ---------------- test scene: props + lights ----------------
+const ground = BABYLON.MeshBuilder.CreateGround("ground", { width: 240, height: 240, subdivisions: 24 }, scene);
+const gm = new BABYLON.StandardMaterial("gm", scene);
+gm.diffuseColor = BABYLON.Color3.FromHexString("#27405c");
+gm.specularColor = new BABYLON.Color3(0.05, 0.05, 0.05);
+ground.material = gm;
+ground.receiveShadows = true;
+
+function propMat(hex, emissive) {
+  const m = new BABYLON.StandardMaterial("pm" + hex, scene);
+  m.diffuseColor = BABYLON.Color3.FromHexString(hex);
+  m.specularColor = new BABYLON.Color3(0.12, 0.12, 0.12);
+  if (emissive) m.emissiveColor = BABYLON.Color3.FromHexString(emissive);
+  return m;
+}
+
+// a few lit props at varied distances (exercise all 3 shadow cascades)
+const props = [];
+const spots = [
+  [0, 0, "#8a5a33"], [8, -6, "#6d4c2f"], [-10, 7, "#7d6b4f"], [18, 12, "#5d6d7e"],
+  [-22, -14, "#7b8794"], [35, -25, "#6e5b45"], [-40, 30, "#566573"], [60, 40, "#4d5a68"],
+];
+for (const [x, z, hex] of spots) {
+  const box = BABYLON.MeshBuilder.CreateBox("box" + x + z, { size: 2.4 + Math.abs(x % 3) }, scene);
+  box.position.set(x, 1.4, z);
+  box.material = propMat(hex);
+  box.receiveShadows = true;
+  props.push(box);
+  const sph = BABYLON.MeshBuilder.CreateSphere("sph" + x + z, { diameter: 1.8, segments: 12 }, scene);
+  sph.position.set(x + 2.2, 0.9, z + 1.6);
+  sph.material = propMat("#9aa7b5");
+  sph.receiveShadows = true;
+  props.push(sph);
+}
+
+// lighthouse tower + emissive lamp (volumetric source + bloom test)
+const tower = BABYLON.MeshBuilder.CreateCylinder("tower", { height: 14, diameterTop: 1.6, diameterBottom: 2.6, tessellation: 16 }, scene);
+tower.position.set(-4, 7, -2);
+tower.material = propMat("#c9d1d9");
+tower.receiveShadows = true;
+props.push(tower);
+const lamp = BABYLON.MeshBuilder.CreateSphere("lamp", { diameter: 1.1, segments: 10 }, scene);
+lamp.position.set(-4, 14.6, -2);
+const lampMat = new BABYLON.StandardMaterial("lampMat", scene);
+lampMat.emissiveColor = BABYLON.Color3.FromHexString("#ffd27a"); // > bloom threshold
+lampMat.disableLighting = true;
+lamp.material = lampMat;
+
+// lantern point lights (clustered-lighting budget test) — 12 registered,
+// budget keeps only the nearest ~8 active
+const lanterns = [];
+for (let i = 0; i < 12; i++) {
+  const a = (i / 12) * Math.PI * 2;
+  const pl = new BABYLON.PointLight("lantern" + i, new BABYLON.Vector3(Math.cos(a) * 14, 2.2, Math.sin(a) * 14), scene);
+  pl.diffuse = BABYLON.Color3.FromHexString("#ffb45e");
+  pl.specular = pl.diffuse.clone();
+  pl.intensity = 1.4;
+  pl.range = 30;
+  lanterns.push(pl);
+  const bulb = BABYLON.MeshBuilder.CreateSphere("bulb" + i, { diameter: 0.35, segments: 6 }, scene);
+  bulb.position.copyFrom(pl.position);
+  const bm = new BABYLON.StandardMaterial("bm" + i, scene);
+  bm.emissiveColor = BABYLON.Color3.FromHexString("#ffcf8a");
+  bm.disableLighting = true;
+  bulb.material = bm;
+}
+
+// muzzle-flash light (pulse test)
+const flash = new BABYLON.PointLight("flash", new BABYLON.Vector3(6, 2.5, 4), scene);
+flash.diffuse = BABYLON.Color3.FromHexString("#fff3c4");
+flash.intensity = 0;
+flash.range = 40;
+
+// ---------------- lighting module ----------------
+const L = initLighting(scene, {
+  camera: cam,
+  sunDirection: new BABYLON.Vector3(0.512, -0.768, -0.384),
+  sunIntensity: 1.7,
+  casters: props.concat([ground]),
+  receivers: scene.meshes.slice(),
+});
+for (const pl of lanterns) L.registerLight(pl, { range: 34 });
+L.registerLight(flash, { range: 40, priority: 5 });
+L.setVolumetricSource(lamp, { exposure: 0.2, decay: 0.96, weight: 0.7 });
+
+// Ghost Waters (layer 11) + BREEZE-ish weather with fog — moody grade test
+const ZONE = 11;
+const WEATHER = { state: "BREEZE", fog: 0.55, vis: 700, sun: 0.8 };
+
+let t0 = performance.now();
+let flashTimer = 0;
+engine.runRenderLoop(() => {
+  const nowMs = performance.now() - t0;
+  // periodic muzzle flash pulse (budget + pulse path)
+  if (nowMs - flashTimer > 2600) {
+    flashTimer = nowMs;
+    flash.intensity = 3.2;
+    L.pulseLight(flash, 160, nowMs);
+  } else {
+    flash.intensity = Math.max(0, flash.intensity - 0.25);
+  }
+  updateLighting({ nowMs, zone: ZONE, weather: WEATHER });
+  scene.render();
+  if (!window.__lightingReady && scene.getActiveMeshes().length > 0) {
+    window.__lightingReady = true;
+    window.__lighting = L;
+    diagEl.innerHTML = "<b>lighting harness</b> — zone " + ZONE + " (Ghost Waters)\n" +
+      JSON.stringify(L.diagnostics(), null, 1);
+  }
+});
+window.addEventListener("resize", () => engine.resize());
+</script>
+</body>
+</html>
