@@ -1,0 +1,9 @@
+{
+  "name": "rock_face_01",
+  "frames": 8,
+  "frameAngleDeg": 45,
+  "texture": null,
+  "textureSlot": "rock_face_01_impostor_atlas",
+  "sourceLod": 2,
+  "status": "metadata-only"
+}

@@ -1,0 +1,133 @@
+{
+  "name": "rock_face_01",
+  "source": "tools/bake-assets/sources/rock_face_01/rock_face_01_2k.gltf",
+  "sourceBytes": 2793,
+  "sourceSha256": "5ab7fa969b57de507db72627d41f1b901e11ae406e52024b1c267c7c1caad40a",
+  "generatedAt": "2026-12-26T02:12:20.428Z",
+  "texmax": 2048,
+  "blender": "C:\\Program Files\\Blender Foundation\\Blender 5.3\\blender.exe",
+  "gltfpack": "C:\\Users\\louis\\Documents\\Strata\\They Drown - V.01\\tools\\bake-assets\\bin\\gltfpack.exe",
+  "lods": [
+    {
+      "trisBefore": 20174,
+      "trisAfter": 20174,
+      "target": 30000,
+      "decimateRatio": 1,
+      "decimated": false,
+      "timeS": 1.26,
+      "lod": 0,
+      "intermediate": "C:\\Users\\louis\\Documents\\Strata\\They Drown - V.01\\assets\\runtime\\rock_face_01\\_intermediate\\rock_face_01_lod0.glb",
+      "targetMet": true,
+      "finalGlb": "assets/runtime/rock_face_01/rock_face_01_lod0.glb",
+      "finalBytes": 2382448,
+      "intermediateBytes": 10844920,
+      "gltfpackReport": {
+        "generator": "gltfpack 1.3",
+        "scene": {
+          "nodeCount": 1,
+          "meshCount": 1,
+          "materialCount": 1,
+          "textureCount": 3,
+          "animationCount": 0
+        },
+        "render": {
+          "drawCount": 1,
+          "instanceCount": 1,
+          "triangleCount": 20174
+        },
+        "data": {
+          "json": 3048,
+          "binary": 2379252,
+          "buffers": {
+            "vertex": 92319,
+            "index": 23508,
+            "animation": 0,
+            "transform": 0,
+            "image": 2263417
+          }
+        }
+      }
+    },
+    {
+      "trisBefore": 20174,
+      "trisAfter": 8000,
+      "target": 8000,
+      "decimateRatio": 0.39655,
+      "decimated": true,
+      "timeS": 1.33,
+      "lod": 1,
+      "intermediate": "C:\\Users\\louis\\Documents\\Strata\\They Drown - V.01\\assets\\runtime\\rock_face_01\\_intermediate\\rock_face_01_lod1.glb",
+      "targetMet": true,
+      "finalGlb": "assets/runtime/rock_face_01/rock_face_01_lod1.glb",
+      "finalBytes": 2316944,
+      "intermediateBytes": 10567740,
+      "gltfpackReport": {
+        "generator": "gltfpack 1.3",
+        "scene": {
+          "nodeCount": 1,
+          "meshCount": 1,
+          "materialCount": 1,
+          "textureCount": 3,
+          "animationCount": 0
+        },
+        "render": {
+          "drawCount": 1,
+          "instanceCount": 1,
+          "triangleCount": 8000
+        },
+        "data": {
+          "json": 3038,
+          "binary": 2313760,
+          "buffers": {
+            "vertex": 41048,
+            "index": 9281,
+            "animation": 0,
+            "transform": 0,
+            "image": 2263417
+          }
+        }
+      }
+    },
+    {
+      "trisBefore": 20174,
+      "trisAfter": 2000,
+      "target": 2000,
+      "decimateRatio": 0.099138,
+      "decimated": true,
+      "timeS": 1.4,
+      "lod": 2,
+      "intermediate": "C:\\Users\\louis\\Documents\\Strata\\They Drown - V.01\\assets\\runtime\\rock_face_01\\_intermediate\\rock_face_01_lod2.glb",
+      "targetMet": true,
+      "finalGlb": "assets/runtime/rock_face_01/rock_face_01_lod2.glb",
+      "finalBytes": 2281448,
+      "intermediateBytes": 10424184,
+      "gltfpackReport": {
+        "generator": "gltfpack 1.3",
+        "scene": {
+          "nodeCount": 1,
+          "meshCount": 1,
+          "materialCount": 1,
+          "textureCount": 3,
+          "animationCount": 0
+        },
+        "render": {
+          "drawCount": 1,
+          "instanceCount": 1,
+          "triangleCount": 2000
+        },
+        "data": {
+          "json": 3032,
+          "binary": 2278272,
+          "buffers": {
+            "vertex": 12548,
+            "index": 2295,
+            "animation": 0,
+            "transform": 0,
+            "image": 2263417
+          }
+        }
+      }
+    }
+  ],
+  "totalCpuMs": 16474
+}

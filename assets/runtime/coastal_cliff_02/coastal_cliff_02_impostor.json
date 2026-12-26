@@ -1,0 +1,9 @@
+{
+  "name": "coastal_cliff_02",
+  "frames": 8,
+  "frameAngleDeg": 45,
+  "texture": null,
+  "textureSlot": "coastal_cliff_02_impostor_atlas",
+  "sourceLod": 2,
+  "status": "metadata-only"
+}

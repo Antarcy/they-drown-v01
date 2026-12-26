@@ -1,0 +1,133 @@
+{
+  "name": "coastal_cliff_02",
+  "source": "game/client-babylon-c/assets/source/coastal_cliff_02/coastal_cliff_02_2k.gltf",
+  "sourceBytes": 3220,
+  "sourceSha256": "6a2a3e01af4479a298f82cefe9af4fe44a44c2300b2fb1b3ada1053a28c35fcc",
+  "generatedAt": "2026-12-26T02:14:26.887Z",
+  "texmax": 2048,
+  "blender": "C:\\Program Files\\Blender Foundation\\Blender 5.3\\blender.exe",
+  "gltfpack": "C:\\Users\\louis\\Documents\\Strata\\They Drown - V.01\\tools\\bake-assets\\bin\\gltfpack.exe",
+  "lods": [
+    {
+      "trisBefore": 943284,
+      "trisAfter": 30000,
+      "target": 30000,
+      "decimateRatio": 0.031804,
+      "decimated": true,
+      "timeS": 11.5,
+      "lod": 0,
+      "intermediate": "C:\\Users\\louis\\Documents\\Strata\\They Drown - V.01\\assets\\runtime\\coastal_cliff_02\\_intermediate\\coastal_cliff_02_lod0.glb",
+      "targetMet": true,
+      "finalGlb": "assets/runtime/coastal_cliff_02/coastal_cliff_02_lod0.glb",
+      "finalBytes": 2279712,
+      "intermediateBytes": 10491028,
+      "gltfpackReport": {
+        "generator": "gltfpack 1.3",
+        "scene": {
+          "nodeCount": 1,
+          "meshCount": 1,
+          "materialCount": 1,
+          "textureCount": 3,
+          "animationCount": 0
+        },
+        "render": {
+          "drawCount": 1,
+          "instanceCount": 1,
+          "triangleCount": 30000
+        },
+        "data": {
+          "json": 3235,
+          "binary": 2276332,
+          "buffers": {
+            "vertex": 150468,
+            "index": 34438,
+            "animation": 0,
+            "transform": 0,
+            "image": 2091414
+          }
+        }
+      }
+    },
+    {
+      "trisBefore": 943284,
+      "trisAfter": 8000,
+      "target": 8000,
+      "decimateRatio": 0.008481,
+      "decimated": true,
+      "timeS": 7.47,
+      "lod": 1,
+      "intermediate": "C:\\Users\\louis\\Documents\\Strata\\They Drown - V.01\\assets\\runtime\\coastal_cliff_02\\_intermediate\\coastal_cliff_02_lod1.glb",
+      "targetMet": true,
+      "finalGlb": "assets/runtime/coastal_cliff_02/coastal_cliff_02_lod1.glb",
+      "finalBytes": 2149532,
+      "intermediateBytes": 9943948,
+      "gltfpackReport": {
+        "generator": "gltfpack 1.3",
+        "scene": {
+          "nodeCount": 1,
+          "meshCount": 1,
+          "materialCount": 1,
+          "textureCount": 3,
+          "animationCount": 0
+        },
+        "render": {
+          "drawCount": 1,
+          "instanceCount": 1,
+          "triangleCount": 8000
+        },
+        "data": {
+          "json": 3232,
+          "binary": 2146152,
+          "buffers": {
+            "vertex": 45641,
+            "index": 9085,
+            "animation": 0,
+            "transform": 0,
+            "image": 2091414
+          }
+        }
+      }
+    },
+    {
+      "trisBefore": 943284,
+      "trisAfter": 2000,
+      "target": 2000,
+      "decimateRatio": 0.00212,
+      "decimated": true,
+      "timeS": 7.23,
+      "lod": 2,
+      "intermediate": "C:\\Users\\louis\\Documents\\Strata\\They Drown - V.01\\assets\\runtime\\coastal_cliff_02\\_intermediate\\coastal_cliff_02_lod2.glb",
+      "targetMet": true,
+      "finalGlb": "assets/runtime/coastal_cliff_02/coastal_cliff_02_lod2.glb",
+      "finalBytes": 2110932,
+      "intermediateBytes": 9786632,
+      "gltfpackReport": {
+        "generator": "gltfpack 1.3",
+        "scene": {
+          "nodeCount": 1,
+          "meshCount": 1,
+          "materialCount": 1,
+          "textureCount": 3,
+          "animationCount": 0
+        },
+        "render": {
+          "drawCount": 1,
+          "instanceCount": 1,
+          "triangleCount": 2000
+        },
+        "data": {
+          "json": 3216,
+          "binary": 2107572,
+          "buffers": {
+            "vertex": 13985,
+            "index": 2167,
+            "animation": 0,
+            "transform": 0,
+            "image": 2091414
+          }
+        }
+      }
+    }
+  ],
+  "totalCpuMs": 35271
+}
