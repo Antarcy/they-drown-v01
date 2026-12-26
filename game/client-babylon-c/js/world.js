@@ -7,8 +7,12 @@
 // ring-shaped harbor island — a lathe-built land ring with a central lagoon the
 // ship docks inside, sand beach band, grassy/rocky crest, foam edges, a wooden
 // pier with cannons, and CC0 GLB props (hideout, lighthouse, palms, boulders,
-// flag, chest) cloned from the shared asset templates. Other islands keep the
-// old cone placeholder until their own M1 pass.
+// flag, chest) cloned from the shared asset templates.
+//
+// M7 island models: islands 1–12 render from authored GLBs (island-<idx>.glb in
+// assets/models/full), scaled so the horizontal extent matches the registry
+// radius (docking is distance-based, so the visual footprint must match isl.r).
+// The procedural cone stays as a fallback if a model fails to load (?q=lite).
 import { MAP, ISLANDS, VERTS, rocks } from '/shared/world.js';
 import { spawnAsset, loadAsset, assetBounds } from './models.js';
 
@@ -26,43 +30,9 @@ export function buildWorld(scene) {
 
   ISLANDS.forEach((isl, idx) => {
     if (idx === 0) { buildHomePort(scene, isl); return; } // M1: proper home port
-    const g = new BABYLON.TransformNode('isl', scene);
-    // rock cone: Three CylinderGeometry(r*0.55, r, 26, 9, 3) -> Babylon diameters
-    const rock = BABYLON.MeshBuilder.CreateCylinder('islRockM', {
-      diameterTop: isl.r * 0.55 * 2, diameterBottom: isl.r * 2, height: 26,
-      tessellation: 9, subdivisions: 3,
-    }, scene);
-    rock.position.y = 8;
-    // jitter for rocky look (same recipe as the Three client)
-    const pos = rock.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-    if (pos) {
-      for (let i = 0; i < pos.length; i += 3) {
-        pos[i] += (Math.random() - 0.5) * 6;
-        pos[i + 1] += (Math.random() - 0.5) * 3;
-        pos[i + 2] += (Math.random() - 0.5) * 6;
-      }
-      rock.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos);
-    }
-    rock.convertToFlatShadedMesh(); // vC stylized flat shading
-    rock.material = rockMat;
-    rock.parent = g;
-
-    const top = BABYLON.MeshBuilder.CreateCylinder('islTop', {
-      diameterTop: isl.r * 0.42 * 2, diameterBottom: isl.r * 0.62 * 2, height: 8, tessellation: 9,
-    }, scene);
-    top.position.y = 24;
-    top.convertToFlatShadedMesh();
-    top.material = grassMat;
-    top.parent = g;
-
-    const sand = BABYLON.MeshBuilder.CreateCylinder('islSandM', {
-      diameterTop: isl.r * 1.05 * 2, diameterBottom: isl.r * 1.12 * 2, height: 1.6, tessellation: 12,
-    }, scene);
-    sand.position.y = 0.4;
-    sand.material = sandMat;
-    sand.parent = g;
-
-    g.position.set(isl.x, 0, isl.z);
+    // M7: islands 1–12 use authored GLB island models, scaled to the registry
+    // radius; the procedural cone (buildConeIsland) is the load-failure fallback.
+    loadIslandModel(scene, isl, idx, { rockMat, grassMat, sandMat });
   });
 
   // --- rocks: ONE mesh, thin instances, chunk-streamed (only near-player rocks drawn) ---
@@ -167,6 +137,84 @@ export function buildWorld(scene) {
 
 const sub = (a, b) => ({ x: a.x - b.x, z: a.z - b.z });
 const norm = (a) => { const l = Math.hypot(a.x, a.z) || 1; return { x: a.x / l, z: a.z / l }; };
+
+// Procedural placeholder island (rock cone + grass top + sand ring, flat-shaded)
+// — the pre-M7 look, kept as a fallback when an authored island GLB is missing
+// (e.g. ?q=lite, where only the full-quality pack ships).
+function buildConeIsland(scene, isl, mats) {
+  const g = new BABYLON.TransformNode('isl', scene);
+  const rock = BABYLON.MeshBuilder.CreateCylinder('islRockM', {
+    diameterTop: isl.r * 0.55 * 2, diameterBottom: isl.r * 2, height: 26,
+    tessellation: 9, subdivisions: 3,
+  }, scene);
+  rock.position.y = 8;
+  const pos = rock.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+  if (pos) {
+    for (let i = 0; i < pos.length; i += 3) {
+      pos[i] += (Math.random() - 0.5) * 6;
+      pos[i + 1] += (Math.random() - 0.5) * 3;
+      pos[i + 2] += (Math.random() - 0.5) * 6;
+    }
+    rock.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos);
+  }
+  rock.convertToFlatShadedMesh();
+  rock.material = mats.rockMat;
+  rock.parent = g;
+
+  const top = BABYLON.MeshBuilder.CreateCylinder('islTop', {
+    diameterTop: isl.r * 0.42 * 2, diameterBottom: isl.r * 0.62 * 2, height: 8, tessellation: 9,
+  }, scene);
+  top.position.y = 24;
+  top.convertToFlatShadedMesh();
+  top.material = mats.grassMat;
+  top.parent = g;
+
+  const sand = BABYLON.MeshBuilder.CreateCylinder('islSandM', {
+    diameterTop: isl.r * 1.05 * 2, diameterBottom: isl.r * 1.12 * 2, height: 1.6, tessellation: 12,
+  }, scene);
+  sand.position.y = 0.4;
+  sand.material = mats.sandMat;
+  sand.parent = g;
+
+  g.position.set(isl.x, 0, isl.z);
+}
+
+// M7 island model: load island-<idx>.glb, scale it so the widest horizontal
+// extent equals the registry diameter (2·isl.r — docking is distance-based, so
+// the visual footprint must match the gameplay radius), center it on the
+// registry position, and keep the waterline at y=0 (models.js convention: the
+// origin sits at the base/waterline). Falls back to the procedural cone on any
+// failure (missing file, ?q=lite, …).
+async function loadIslandModel(scene, isl, idx, mats) {
+  const name = `island-${idx}`;
+  try {
+    const root = await spawnAsset(scene, name, {});
+    // models.js freezes template bounding info for perf; clones inherit the flag
+    // and keep stale bounds at the origin (frustum culling would hide them at
+    // the island). Re-enable syncing + enable meshes — same fix as placeProp.
+    for (const m of root.getChildMeshes()) {
+      m.doNotSyncBoundingInfo = false;
+      m.computeWorldMatrix(true);
+      m.setEnabled(true);
+    }
+    // Park the cached template so it doesn't ghost-render at the map origin.
+    (await loadAsset(scene, name)).setEnabled(false);
+    const b = assetBounds(root); // native bounds (root at origin, scale = 1)
+    const halfW = Math.max(b.max.x - b.min.x, b.max.z - b.min.z) / 2;
+    const s = isl.r / Math.max(0.001, halfW);
+    root.scaling.setAll(s);
+    // Center the scaled model on the registry position (scaled center = native
+    // center × s); the waterline stays at y=0.
+    root.position.set(
+      isl.x - ((b.max.x + b.min.x) / 2) * s,
+      0,
+      isl.z - ((b.max.z + b.min.z) / 2) * s,
+    );
+  } catch (e) {
+    console.warn(`[world] ${name}.glb failed to load — cone placeholder`, e);
+    buildConeIsland(scene, isl, mats);
+  }
+}
 
 // ============================================================================
 // M1 HOME PORT — island 0 "Crownhold" rebuilt as a ring harbor island.
