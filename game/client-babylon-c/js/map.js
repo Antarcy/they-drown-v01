@@ -498,7 +498,19 @@ export function createMap(els, getState, onToggle, opts) {
       }
     }
 
-    // --- player heading arrow + reveal radius ring ---
+    // --- fog of war (masked to the triangle; lifted by "Reveal all") ---
+    if (!debug && !revealAll) {
+      if (fogDirty) fogRedraw();
+      ctx.save();
+      triPath(); ctx.clip();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(fogCv, BX0, BZ0, COLS * CELL, ROWS * CELL);
+      ctx.restore();
+    }
+
+    // --- player heading arrow + reveal radius ring — drawn AFTER the fog so
+    // your own ship stays visible even in unmapped water (the reveal hole is
+    // only ~2 km across, far smaller than the marker at world zoom) ---
     if (!debug && st && Number.isFinite(st.px)) {
       ctx.beginPath(); ctx.arc(st.px, st.pz, REVEAL_R, 0, Math.PI * 2);
       ctx.strokeStyle = 'rgba(232,217,160,0.25)'; ctx.lineWidth = 1.5 / k; ctx.stroke();
@@ -518,16 +530,6 @@ export function createMap(els, getState, onToggle, opts) {
       ctx.closePath();
       ctx.fillStyle = '#ffd76a'; ctx.fill();
       ctx.strokeStyle = '#000'; ctx.lineWidth = 2 / k; ctx.stroke();
-      ctx.restore();
-    }
-
-    // --- fog of war (masked to the triangle; lifted by "Reveal all") ---
-    if (!debug && !revealAll) {
-      if (fogDirty) fogRedraw();
-      ctx.save();
-      triPath(); ctx.clip();
-      ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(fogCv, BX0, BZ0, COLS * CELL, ROWS * CELL);
       ctx.restore();
     }
 
