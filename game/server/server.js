@@ -365,6 +365,7 @@ wss.on('connection', (ws, req) => {
       return;
     }
     let m; try { m = JSON.parse(raw); } catch { return; }
+    if (m === null || typeof m !== 'object') return; // JSON scalars are not messages — a bare `null` frame crashed the server (step-3 safety net)
     if (m.t === 'join' && !p.joined) {
       // audit #4: per-IP join limiter (5/min) — brute-force / takeover spam guard
       if (!joinAllowed(ip)) {
