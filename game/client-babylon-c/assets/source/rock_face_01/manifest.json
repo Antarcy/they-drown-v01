@@ -1,0 +1,41 @@
+{
+  "asset": "rock_face_01",
+  "name": "Rock Face 01",
+  "license": "CC0 1.0 Universal (public domain)",
+  "use": "rock face detail",
+  "source": "https://polyhaven.com/a/rock_face_01",
+  "format": "gltf",
+  "resolution": "2k",
+  "fetchedAt": "2026-12-26T02:12:49.332Z",
+  "files": [
+    {
+      "path": "rock_face_01_2k.gltf",
+      "size": 2793,
+      "sha256": "5ab7fa969b57de507db72627d41f1b901e11ae406e52024b1c267c7c1caad40a"
+    },
+    {
+      "path": "textures/rock_face_01_arm_2k.jpg",
+      "size": 2592972,
+      "sha256": "4738d73c0cd757971dcb32e52ba644b9e520173127108a342a3478a8586a805d",
+      "md5": "d0d379e42040bebf05dff3490143c67c"
+    },
+    {
+      "path": "rock_face_01.bin",
+      "size": 476436,
+      "sha256": "873eac0319333e92bc96ddeedf8ebf69dc3c68ff1dfe32d8c14ddc165cdb20ac",
+      "md5": "06caed23e725af568b64f8cbee210c1c"
+    },
+    {
+      "path": "textures/rock_face_01_nor_gl_2k.jpg",
+      "size": 3970196,
+      "sha256": "751749444a78cedbb0e1fcde38eb5cbb8ac30095fafec823c64f67fb7a04d8c6",
+      "md5": "94fcd3c45f5dbc5b62d9782f7f6f09ff"
+    },
+    {
+      "path": "textures/rock_face_01_diff_2k.jpg",
+      "size": 3167302,
+      "sha256": "447525a84e88138bdaecd90d6a3dd957bd81031a8652fa1809c7a3af0033f465",
+      "md5": "40424b085d788e1a6c0abf274e3501d3"
+    }
+  ]
+}

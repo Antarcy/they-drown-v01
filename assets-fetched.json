@@ -1,0 +1,42 @@
+[
+  {
+    "asset": "rock_face_01",
+    "name": "Rock Face 01",
+    "format": "gltf",
+    "resolution": "2k",
+    "license": "CC0 1.0 Universal (public domain)",
+    "files": 5,
+    "totalBytes": 10209699,
+    "at": "2026-12-26T02:12:35.474Z"
+  },
+  {
+    "asset": "sand_rocks_small_01",
+    "name": "Sand Rocks Small 01",
+    "format": "gltf",
+    "resolution": "2k",
+    "license": "CC0 1.0 Universal (public domain)",
+    "files": 5,
+    "totalBytes": 30956212,
+    "at": "2026-12-26T02:12:38.354Z"
+  },
+  {
+    "asset": "coastal_cliff_02",
+    "name": "Coastal Cliff 02",
+    "format": "gltf",
+    "resolution": "2k",
+    "license": "CC0 1.0 Universal (public domain)",
+    "files": 5,
+    "totalBytes": 35788354,
+    "at": "2026-12-26T02:12:44.605Z"
+  },
+  {
+    "asset": "rock_face_01",
+    "name": "Rock Face 01",
+    "format": "gltf",
+    "resolution": "2k",
+    "license": "CC0 1.0 Universal (public domain)",
+    "files": 5,
+    "totalBytes": 10209699,
+    "at": "2026-12-26T02:12:49.332Z"
+  }
+]

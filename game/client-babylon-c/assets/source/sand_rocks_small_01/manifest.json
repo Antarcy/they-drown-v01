@@ -1,0 +1,41 @@
+{
+  "asset": "sand_rocks_small_01",
+  "name": "Sand Rocks Small 01",
+  "license": "CC0 1.0 Universal (public domain)",
+  "use": "small beach/shallow rocks",
+  "source": "https://polyhaven.com/a/sand_rocks_small_01",
+  "format": "gltf",
+  "resolution": "2k",
+  "fetchedAt": "2026-12-26T02:12:38.354Z",
+  "files": [
+    {
+      "path": "sand_rocks_small_01_2k.gltf",
+      "size": 2887,
+      "sha256": "a4b05d1ab4323aa0ffc4af1092093be3e957548a79cc55e9a1ebee0b556c8d12"
+    },
+    {
+      "path": "sand_rocks_small_01.bin",
+      "size": 21253052,
+      "sha256": "77ea63c7cb39654b3e804f3b3a3dafdb5a39ff828192465276908dc3a963a44e",
+      "md5": "327c5e2efdde87ecf9d89bbe90ed923e"
+    },
+    {
+      "path": "textures/sand_rocks_small_01_diff_2k.jpg",
+      "size": 2785116,
+      "sha256": "6bd0ad55a3f4e628cc291b7d6eb34958471fcdd5cd9fe931bef94bcec88ffd1a",
+      "md5": "e66b8a2f4d6c0837be5a7c570fbc92ef"
+    },
+    {
+      "path": "textures/sand_rocks_small_01_nor_gl_2k.jpg",
+      "size": 4231854,
+      "sha256": "8452cb2079a822256339acbc23158e1f8b0980bb76f350f64c2da62203c1574f",
+      "md5": "f91fef4b39ecb45884bcf9f3e25f26a5"
+    },
+    {
+      "path": "textures/sand_rocks_small_01_arm_2k.jpg",
+      "size": 2683303,
+      "sha256": "8504aa069f4429f18b9e2c439635f9f5bb88a3ffda425f02bfcd3d7413c1a6c2",
+      "md5": "ed5e5ff4d4e45754491400b2093eb50b"
+    }
+  ]
+}
